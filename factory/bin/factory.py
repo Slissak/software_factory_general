@@ -17,6 +17,8 @@ State lives in GitHub. Local files: ~/.factory/{worker.yml,ledger.jsonl,logs/,re
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import datetime as dt
 import json
 import os
@@ -352,6 +354,18 @@ class Ledger:
 
 
 # ----------------------------------------------------------------- git worktrees
+@contextlib.contextmanager
+def repo_lock(cfg: Config, repo: str):
+    """Serialize git operations on the shared clone between worker processes on this machine."""
+    lock = cfg.work_dir / "repos" / (repo.replace("/", "__") + ".lock")
+    with open(lock, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def repo_clone(cfg: Config, repo: str) -> Path:
     path = cfg.work_dir / "repos" / repo.replace("/", "__")
     if not path.exists():
@@ -361,6 +375,11 @@ def repo_clone(cfg: Config, repo: str) -> Path:
 
 
 def worktree(cfg: Config, repo: str, branch: str, from_existing: bool) -> Path:
+    with repo_lock(cfg, repo):
+        return _worktree(cfg, repo, branch, from_existing)
+
+
+def _worktree(cfg: Config, repo: str, branch: str, from_existing: bool) -> Path:
     base = repo_clone(cfg, repo)
     wt = cfg.work_dir / "work" / f"{repo.replace('/', '__')}__{branch.replace('/', '_')}"
     if wt.exists():
@@ -374,7 +393,8 @@ def worktree(cfg: Config, repo: str, branch: str, from_existing: bool) -> Path:
 
 
 def remote_branch_exists(cfg: Config, repo: str, branch: str) -> bool:
-    base = repo_clone(cfg, repo)
+    with repo_lock(cfg, repo):
+        base = repo_clone(cfg, repo)
     return bool(sh(["git", "ls-remote", "--heads", "origin", branch], cwd=base).strip())
 
 
@@ -435,12 +455,16 @@ def run_engine(cfg: Config, engine: str, prompt: str, cwd: Path, read_only=False
     else:
         raise SystemExit(f"no adapter for engine '{engine}' — add one in run_engine()")
     log(f"engine {engine} start ({job_name}); log: {logf}")
-    res = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True,
-                         timeout=int(ec.get("timeout_minutes", 90)) * 60)
-    out = (res.stdout or "") + "\n" + (res.stderr or "")
+    try:
+        res = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True,
+                             timeout=int(ec.get("timeout_minutes", 90)) * 60)
+        out, code = (res.stdout or "") + "\n" + (res.stderr or ""), res.returncode
+    except subprocess.TimeoutExpired as e:  # treated as a failed job; partial commits get pushed
+        part = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        out, code = part + "\nFACTORY-RESULT: failed engine timed out", 124
     logf.write_text(out)
     pats = cfg.shared.get("limit_error_patterns", [])
-    hit = res.returncode != 0 and any(p.lower() in out.lower() for p in pats)
+    hit = code != 0 and any(p.lower() in out.lower() for p in pats)
     if "FACTORY-RESULT:" not in out and any(p.lower() in out.lower() for p in pats):
         hit = True
     return out, hit
@@ -529,7 +553,7 @@ class Worker:
                 self._build(repo, iss, labels, nonce)
             except Exception as e:  # never leave a claim dangling
                 log(f"error: {e}")
-                comment(repo, num, f"factory-failed: {self.engine} script error: {e}", dry=self.dry)
+                comment(repo, num, f"factory-error: {self.cfg.worker_id} script error (not counted as a model failure): {e}", dry=self.dry)
                 self.board.move(iss["url"], "Ready", self.dry)
                 release(self.cfg, repo, num, nonce, "error", dry=self.dry)
             return True

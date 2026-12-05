@@ -16,6 +16,8 @@ Autonomous agents with shell access are powerful and easy to misuse — by mista
 | Codex | `codex exec --sandbox workspace-write` (writes limited to the worktree). Keep network off unless needed. |
 | All | Run each job in its own **git worktree** under `~/.factory/work/`, never in your personal checkout. Optionally run workers as a separate OS user or in a container/VM. |
 
+**Builders and reviewers run code from PRs.** Running the tests means running whatever the PR changed, including a modified `Makefile` or test file. So treat every worker machine as exposed to the code it works on: run workers as a **separate OS user** (or in a VM/container) with no access to your personal files, browser profiles or SSH keys. This matters most on the always-on local-model machine.
+
 Never use "bypass all permissions" modes on a machine with personal data, unless the worker runs inside a disposable container or VM.
 
 ## Prompt injection
