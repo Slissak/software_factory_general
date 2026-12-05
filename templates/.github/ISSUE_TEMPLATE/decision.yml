@@ -1,0 +1,23 @@
+name: Architecture decision
+description: A choice that is expensive to reverse; humans decide
+labels: ["type:decision", "needs-human"]
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options (2-3, with pros/cons/cost/risks)
+    validations:
+      required: true
+  - type: textarea
+    id: recommendation
+    attributes:
+      label: Recommendation
+  - type: markdown
+    attributes:
+      value: "To decide, comment: `decision: <option>` plus any notes. The Architect will record the ADR."

@@ -1,0 +1,50 @@
+name: Task
+description: One PR-sized unit of work for the factory
+labels: ["type:task"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: One sentence.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Up to 5 testable checks.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Files likely to change
+      value: |
+        - `path/to/file`
+  - type: dropdown
+    id: points
+    attributes:
+      label: Points
+      options: ["1", "2", "3", "5"]
+    validations:
+      required: true
+  - type: dropdown
+    id: risk
+    attributes:
+      label: Risk
+      options: ["low", "medium", "high"]
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      options: ["any", "local", "claude", "codex"]
+  - type: input
+    id: blocked
+    attributes:
+      label: Blocked by
+      description: "e.g. blocked-by #12 #15"

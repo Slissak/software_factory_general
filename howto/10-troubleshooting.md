@@ -1,0 +1,30 @@
+# How-to 10 · Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `gh: … missing required scopes [project]` | gh token lacks Projects scope | `gh auth refresh -s project` |
+| `project has no field 'Stage'` | Board not bootstrapped | Rerun `bootstrap-github.sh … --project-number N` |
+| Worker finds nothing to do but Ready has cards | Engine/points/risk don't match routing, or issue author not in `allowed_authors` | Check labels on the card and `routing.builder.<engine>` in `factory.yml` |
+| Two workers on the same card | Clock skew or a manual claim | Claims resolve to the earliest; the loser releases. If both ran, close the duplicate PR |
+| Card stuck In Progress | Worker died | Wait for Janitor (timeout) or comment `factory-release: janitor <time> manual` and move to Ready |
+| Local model: "model not found" | Wrong model id | Copy the exact id from LM Studio into `worker.yml` |
+| Local model: tools don't work / edits fail | Model lacks tool calling or context too small | Use a tool-capable coding model, raise context length, update LM Studio |
+| Local model: very slow | Model too large for memory, or groomer + builder sharing | Smaller quant/model; run one local role at a time |
+| `no FACTORY-RESULT line` | Engine hit turn limit, crashed, or ignored format | Check `~/.factory/logs/…`; raise `max_turns_per_job` or simplify the task |
+| Many handoffs from a subscription engine | Turn budget too small for the task size | Slice smaller, or raise `max_turns_per_job` a little |
+| "cooling down after usage limit" | Subscription limit hit | Wait; lower `max_jobs_per_window` so it happens less |
+| Reviewer approves its own engine's work | PR body missing `Built-by:` line | Builder PRs always add it; for human PRs add it manually |
+| `gh pr review --approve` fails | You can't approve your own PR | The script falls back to a comment + verdict label automatically |
+| PR blocked by size gate | Task too big | Close PR, mark issue `needs-split`, move to Backlog |
+| Merges never happen | Integrator not running, checks pending, or `risk:high` without `human-approved` | Run `work --role integrator --once` and read its log lines |
+| Janitor workflow fails | `FACTORY_GH_TOKEN` missing/expired | Recreate the token (howto 01, step 6) |
+| Direct push to main issue created | Someone pushed without a PR | Review the commit; revert if needed; remind the team |
+
+## Reading logs
+Every engine run is saved to `~/.factory/logs/<time>_<engine>_<job>.log`. The board's issue timeline shows the claim / handoff / release comments in order — start there.
+
+## Resetting a card completely
+1. Close any PR for it and delete its `f/<issue>-…` branch.
+2. Remove labels `rework`, `verdict:*`, `needs-human`.
+3. Comment `factory-release: janitor <time> reset`.
+4. Move it to Backlog.

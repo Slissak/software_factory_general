@@ -1,0 +1,25 @@
+name: Bug
+description: Something doesn't work as specified
+labels: ["type:bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens vs. what should happen
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria (how we'll know it's fixed)
+      value: |
+        - [ ]
+  - type: dropdown
+    id: risk
+    attributes:
+      label: Risk
+      options: ["low", "medium", "high"]

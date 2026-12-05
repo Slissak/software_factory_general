@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.env
+.env.*
+worker.yml
+.DS_Store

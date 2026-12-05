@@ -1,0 +1,39 @@
+# Per-machine worker settings. Copy to ~/.factory/worker.yml and edit.
+# Never commit this file. It contains no secrets: logins stay in each CLI.
+
+worker_id: carol-mac          # unique per machine; shows up in claim comments
+github_user: carol            # the gh login this machine uses
+factory_repo_path: ~/factory  # local clone of the factory repo (this kit)
+work_dir: ~/.factory          # worktrees, logs, ledger
+poll_seconds: 300             # how often --loop looks for work
+
+# Engines this machine offers. Remove the ones you don't have.
+engines:
+  local:
+    command: claude                     # Claude Code CLI, pointed at LM Studio
+    base_url: http://localhost:1234     # LM Studio server (>= 0.4.1, Anthropic-compatible)
+    model: qwen3-coder-30b              # EXACT model id shown in LM Studio
+    auth_token: lmstudio                # any non-empty value unless LM Studio auth is on
+    max_turns_per_job: 60
+    pace: {max_jobs_per_window: 999, window_hours: 5, max_jobs_per_week: 9999, cooldown_minutes_on_limit: 5}
+
+  claude:
+    command: claude                     # Claude Code CLI, logged in with your subscription
+    max_turns_per_job: 40
+    pace: {max_jobs_per_window: 6, window_hours: 5, max_jobs_per_week: 60, cooldown_minutes_on_limit: 60}
+
+  codex:
+    command: codex                      # Codex CLI, logged in with your ChatGPT plan
+    pace: {max_jobs_per_window: 4, window_hours: 5, max_jobs_per_week: 30, cooldown_minutes_on_limit: 90}
+
+# Tools Claude Code may use without asking (headless). Add your repo's own commands.
+allowed_tools: >-
+  Read,Edit,Write,Glob,Grep,
+  Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git add *),Bash(git commit *),
+  Bash(make *),Bash(npm run *),Bash(npm test *),Bash(pytest *),Bash(python -m pytest *),
+  Bash(ruff *),Bash(ls *),Bash(cat *)
+disallowed_tools: "Bash(git push *),Bash(rm -rf *),Bash(curl *),Bash(wget *)"
+# Read-only set used for reviews and verification
+review_tools: >-
+  Read,Glob,Grep,Bash(git diff *),Bash(git log *),Bash(make test *),Bash(npm test *),
+  Bash(pytest *),Bash(python -m pytest *)

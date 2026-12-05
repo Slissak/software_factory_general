@@ -1,0 +1,993 @@
+#!/usr/bin/env python3
+"""Software factory worker.
+
+Usage:
+  factory.py work --role builder --engine local [--loop|--once] [--repo OWNER/NAME] [--dry-run]
+  factory.py work --role reviewer --engine claude --loop
+  factory.py work --role integrator --loop
+  factory.py work --role groomer --engine local --once
+  factory.py run  --role slicer  --engine claude --issue 12 --milestones "M0,M1"
+  factory.py run  --role intake|architect|planner|verifier|scribe --engine claude --issue 12
+  factory.py janitor                      # meant for GitHub Actions (hourly)
+  factory.py status                       # show board counts and this worker's budget
+
+Requires: python3 (3.9+), PyYAML, git, gh (logged in), and the engine CLIs you use.
+State lives in GitHub. Local files: ~/.factory/{worker.yml,ledger.jsonl,logs/,repos/,work/}.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover
+    sys.exit("PyYAML missing: python3 -m pip install pyyaml")
+
+HERE = Path(__file__).resolve().parent
+FACTORY_ROOT = HERE.parent.parent          # repo root of the kit
+AGENTS_DIR = FACTORY_ROOT / "agents"
+UTC = dt.timezone.utc
+
+
+# ----------------------------------------------------------------- utilities
+def now() -> dt.datetime:
+    return dt.datetime.now(UTC)
+
+
+def iso(t: dt.datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s: str) -> dt.datetime:
+    return dt.datetime.strptime(s.replace(".000", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
+def log(msg: str) -> None:
+    print(f"[{iso(now())}] {msg}", flush=True)
+
+
+def sh(cmd: list[str], cwd: str | Path | None = None, check: bool = True,
+       env: dict | None = None, input_text: str | None = None, timeout: int | None = None) -> str:
+    """Run a command, return stdout. Raise on failure if check."""
+    res = subprocess.run(cmd, cwd=cwd, env=env, input=input_text, text=True,
+                         capture_output=True, timeout=timeout)
+    if check and res.returncode != 0:
+        raise RuntimeError(f"command failed ({res.returncode}): {' '.join(cmd)}\n{res.stderr.strip()}")
+    return res.stdout
+
+
+def gh_json(args: list[str]):
+    out = sh(["gh", *args])
+    return json.loads(out) if out.strip() else None
+
+
+def block(text: str, name: str) -> str | None:
+    """Return text between '=== NAME ===' and the next '=== END ==='."""
+    m = re.search(rf"===\s*{re.escape(name)}\s*===\s*\n(.*?)\n===\s*END\s*===", text, re.S)
+    return m.group(1).strip() if m else None
+
+
+def result_line(text: str) -> tuple[str, str]:
+    lines = [l for l in text.splitlines() if l.strip().startswith("FACTORY-RESULT:")]
+    if not lines:
+        return "failed", "no FACTORY-RESULT line in engine output"
+    parts = lines[-1].split(":", 1)[1].strip().split(" ", 1)
+    status = parts[0].lower()
+    if status not in {"ok", "handoff", "blocked", "failed"}:
+        status = "failed"
+    return status, parts[1] if len(parts) > 1 else ""
+
+
+def load_prompt(role: str) -> str:
+    text = (AGENTS_DIR / f"{role}.md").read_text()
+    m = re.search(r"## Prompt.*?```[a-z]*\n(.*?)```", text, re.S)
+    if not m:
+        raise SystemExit(f"agents/{role}.md has no ## Prompt code block")
+    return m.group(1)
+
+
+def fill(template: str, values: dict) -> str:
+    def rep(m):
+        return str(values.get(m.group(1), ""))
+    return re.sub(r"\{\{([A-Z_]+)\}\}", rep, template)
+
+
+# ----------------------------------------------------------------- config
+class Config:
+    def __init__(self, worker_path: str | None):
+        self.shared = yaml.safe_load((FACTORY_ROOT / "factory" / "factory.yml").read_text())
+        wp = Path(os.path.expanduser(worker_path or "~/.factory/worker.yml"))
+        self.worker = yaml.safe_load(wp.read_text()) if wp.exists() else {}
+        self.work_dir = Path(os.path.expanduser(self.worker.get("work_dir", "~/.factory")))
+        for sub in ("logs", "repos", "work"):
+            (self.work_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    @property
+    def worker_id(self) -> str:
+        return self.worker.get("worker_id") or os.uname().nodename
+
+    def engine(self, name: str) -> dict:
+        engines = self.worker.get("engines", {})
+        if name not in engines:
+            raise SystemExit(f"engine '{name}' not configured in worker.yml")
+        return engines[name]
+
+    @staticmethod
+    def tools(s: str | None) -> str:
+        return ",".join(t.strip() for t in (s or "").split(",") if t.strip())
+
+
+# ----------------------------------------------------------------- board (GitHub Projects)
+class Board:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.org = cfg.shared["org"]
+        self.number = str(cfg.shared["project_number"])
+        self.field_name = cfg.shared["board"]["field"]
+        self._meta = None
+
+    def meta(self) -> dict:
+        if self._meta is None:
+            proj = gh_json(["project", "view", self.number, "--owner", self.org, "--format", "json"])
+            fields = gh_json(["project", "field-list", self.number, "--owner", self.org,
+                              "--format", "json", "-L", "100"])["fields"]
+            self._meta = {"project_id": proj["id"], "fields": {f["name"]: f for f in fields}}
+        return self._meta
+
+    def items(self) -> list[dict]:
+        data = gh_json(["project", "item-list", self.number, "--owner", self.org,
+                        "--format", "json", "-L", "1000"])
+        items = []
+        for it in data.get("items", []):
+            norm = {k.lower(): v for k, v in it.items()}
+            items.append(norm)
+        return items
+
+    def stage_of(self, item: dict) -> str:
+        return item.get(self.field_name.lower(), "") or ""
+
+    def find_item(self, url: str) -> dict | None:
+        for it in self.items():
+            if (it.get("content") or {}).get("url") == url:
+                return it
+        return None
+
+    def add(self, url: str) -> str:
+        out = gh_json(["project", "item-add", self.number, "--owner", self.org, "--url", url,
+                       "--format", "json"])
+        return out["id"]
+
+    def _set_select(self, item_id: str, field: str, value: str) -> None:
+        f = self.meta()["fields"].get(field)
+        if not f:
+            raise RuntimeError(f"project has no field '{field}'")
+        opt = next((o for o in f.get("options", []) if o["name"].lower() == value.lower()), None)
+        if not opt:
+            raise RuntimeError(f"field '{field}' has no option '{value}'")
+        sh(["gh", "project", "item-edit", "--id", item_id, "--field-id", f["id"],
+            "--project-id", self.meta()["project_id"], "--single-select-option-id", opt["id"]])
+
+    def set_number(self, item_id: str, field: str, value: float) -> None:
+        f = self.meta()["fields"].get(field)
+        if f:
+            sh(["gh", "project", "item-edit", "--id", item_id, "--field-id", f["id"],
+                "--project-id", self.meta()["project_id"], "--number", str(value)])
+
+    def move(self, url: str, stage: str, dry: bool = False) -> None:
+        log(f"move {url} -> {stage}")
+        if dry:
+            return
+        it = self.find_item(url)
+        item_id = it["id"] if it else self.add(url)
+        self._set_select(item_id, self.field_name, stage)
+
+    def set_select(self, url: str, field: str, value: str) -> None:
+        it = self.find_item(url)
+        item_id = it["id"] if it else self.add(url)
+        try:
+            self._set_select(item_id, field, value)
+        except RuntimeError as e:
+            log(f"warn: {e}")
+
+
+# ----------------------------------------------------------------- issues, labels, claims
+def issue_view(repo: str, number: int) -> dict:
+    return gh_json(["issue", "view", str(number), "-R", repo, "--json",
+                    "number,title,body,url,labels,assignees,comments,author,state"])
+
+
+def labels_of(obj: dict) -> set[str]:
+    return {l["name"] for l in obj.get("labels", [])}
+
+
+def label_value(labels: set[str], prefix: str, default: str = "") -> str:
+    for l in labels:
+        if l.startswith(prefix + ":"):
+            return l.split(":", 1)[1]
+    return default
+
+
+def edit_labels(repo: str, number: int, add=(), remove=(), kind="issue", dry=False) -> None:
+    if dry:
+        log(f"labels #{number} +{list(add)} -{list(remove)}")
+        return
+    cmd = ["gh", kind, "edit", str(number), "-R", repo]
+    for l in add:
+        cmd += ["--add-label", l]
+    for l in remove:
+        cmd += ["--remove-label", l]
+    if add or remove:
+        sh(cmd, check=False)
+
+
+def comment(repo: str, number: int, body: str, kind="issue", dry=False) -> None:
+    log(f"comment #{number}: {body.splitlines()[0][:100]}")
+    if not dry:
+        sh(["gh", kind, "comment", str(number), "-R", repo, "--body-file", "-"], input_text=body)
+
+
+CLAIM_RE = re.compile(r"^factory-(claim|heartbeat|release):\s*(\S+)\s+(\S+)?\s*(\S+)?", re.M)
+
+
+def claim_events(comments: list[dict]) -> list[tuple[str, str, str, str]]:
+    """(kind, worker, timestamp, nonce) in order."""
+    ev = []
+    for c in comments:
+        for m in CLAIM_RE.finditer(c.get("body", "")):
+            ev.append((m.group(1), m.group(2), m.group(3) or c.get("createdAt", ""), m.group(4) or ""))
+    return ev
+
+
+def current_claim(comments: list[dict]):
+    """Return (worker, nonce, last_activity_ts) of the live claim, or None."""
+    owner = None
+    for kind, worker, ts, nonce in claim_events(comments):
+        if kind == "release":
+            if owner and (worker == owner[0] or worker == "janitor"):
+                owner = None
+        elif kind == "claim":
+            if owner is None:
+                owner = [worker, nonce, ts]
+        elif kind == "heartbeat" and owner and worker == owner[0]:
+            owner[2] = ts
+    return tuple(owner) if owner else None
+
+
+def try_claim(cfg: Config, repo: str, number: int, kind="issue", dry=False) -> str | None:
+    nonce = secrets.token_hex(4)
+    comment(repo, number, f"factory-claim: {cfg.worker_id} {iso(now())} {nonce}", kind, dry)
+    if dry:
+        return nonce
+    time.sleep(3)
+    data = gh_json([kind, "view", str(number), "-R", repo, "--json", "comments"])
+    cur = current_claim(data["comments"])
+    if cur and cur[0] == cfg.worker_id and cur[1] == nonce:
+        if kind == "issue":
+            sh(["gh", "issue", "edit", str(number), "-R", repo, "--add-assignee", "@me"], check=False)
+        return nonce
+    comment(repo, number, f"factory-release: {cfg.worker_id} {iso(now())} {nonce} (lost race)", kind)
+    return None
+
+
+def release(cfg: Config, repo: str, number: int, nonce: str, note="", kind="issue", dry=False) -> None:
+    comment(repo, number, f"factory-release: {cfg.worker_id} {iso(now())} {nonce} {note}".strip(), kind, dry)
+    if kind == "issue" and not dry:
+        sh(["gh", "issue", "edit", str(number), "-R", repo, "--remove-assignee", "@me"], check=False)
+
+
+def latest_marked_comment(comments: list[dict], marker: str) -> str:
+    bodies = [c["body"] for c in comments if c.get("body", "").startswith(marker)]
+    return bodies[-1] if bodies else ""
+
+
+# ----------------------------------------------------------------- pace ledger
+class Ledger:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.path = cfg.work_dir / "ledger.jsonl"
+
+    def entries(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        return [json.loads(l) for l in self.path.read_text().splitlines() if l.strip()]
+
+    def record(self, **kw) -> None:
+        kw["ts"] = iso(now())
+        kw["worker"] = self.cfg.worker_id
+        with self.path.open("a") as f:
+            f.write(json.dumps(kw) + "\n")
+
+    def can_start(self, engine: str) -> tuple[bool, str]:
+        pace = self.cfg.engine(engine).get("pace", {})
+        ents = [e for e in self.entries() if e.get("engine") == engine]
+        t = now()
+        for e in reversed(ents):
+            if e.get("event") == "limit":
+                until = parse_iso(e["ts"]) + dt.timedelta(minutes=pace.get("cooldown_minutes_on_limit", 60))
+                if t < until:
+                    return False, f"cooling down after usage limit until {iso(until)}"
+                break
+        jobs = [parse_iso(e["ts"]) for e in ents if e.get("event") == "job"]
+        win = dt.timedelta(hours=pace.get("window_hours", 5))
+        if sum(1 for j in jobs if t - j < win) >= pace.get("max_jobs_per_window", 10**6):
+            return False, "window job cap reached"
+        if sum(1 for j in jobs if t - j < dt.timedelta(days=7)) >= pace.get("max_jobs_per_week", 10**6):
+            return False, "weekly job cap reached"
+        return True, ""
+
+
+# ----------------------------------------------------------------- git worktrees
+def repo_clone(cfg: Config, repo: str) -> Path:
+    path = cfg.work_dir / "repos" / repo.replace("/", "__")
+    if not path.exists():
+        sh(["gh", "repo", "clone", repo, str(path)])
+    sh(["git", "fetch", "--prune", "origin"], cwd=path)
+    return path
+
+
+def worktree(cfg: Config, repo: str, branch: str, from_existing: bool) -> Path:
+    base = repo_clone(cfg, repo)
+    wt = cfg.work_dir / "work" / f"{repo.replace('/', '__')}__{branch.replace('/', '_')}"
+    if wt.exists():
+        sh(["git", "worktree", "remove", "--force", str(wt)], cwd=base, check=False)
+        shutil.rmtree(wt, ignore_errors=True)
+    sh(["git", "worktree", "prune"], cwd=base, check=False)
+    base_branch = cfg.shared.get("base_branch", "main")
+    start = f"origin/{branch}" if from_existing else f"origin/{base_branch}"
+    sh(["git", "worktree", "add", "-B", branch, str(wt), start], cwd=base)
+    return wt
+
+
+def remote_branch_exists(cfg: Config, repo: str, branch: str) -> bool:
+    base = repo_clone(cfg, repo)
+    return bool(sh(["git", "ls-remote", "--heads", "origin", branch], cwd=base).strip())
+
+
+def commit_all(wt: Path, message: str) -> None:
+    if sh(["git", "status", "--porcelain"], cwd=wt).strip():
+        sh(["git", "add", "-A"], cwd=wt)
+        sh(["git", "commit", "-m", message], cwd=wt)
+
+
+def has_new_commits(cfg: Config, wt: Path) -> bool:
+    base_branch = cfg.shared.get("base_branch", "main")
+    return bool(sh(["git", "log", f"origin/{base_branch}..HEAD", "--oneline"], cwd=wt).strip())
+
+
+def push(wt: Path, branch: str, force_with_lease=False, dry=False) -> None:
+    base_branch_guard = {"main", "master"}
+    if branch in base_branch_guard:
+        raise SystemExit("refusing to push to the base branch")
+    if dry:
+        log(f"push {branch}")
+        return
+    cmd = ["git", "push", "-u", "origin", branch]
+    if force_with_lease:
+        cmd.insert(2, "--force-with-lease")
+    sh(cmd, cwd=wt)
+
+
+# ----------------------------------------------------------------- engines
+def run_engine(cfg: Config, engine: str, prompt: str, cwd: Path, read_only=False,
+               job_name="job") -> tuple[str, bool]:
+    """Run the engine headless. Returns (combined output, hit_limit)."""
+    ec = cfg.engine(engine)
+    env = os.environ.copy()
+    logf = cfg.work_dir / "logs" / f"{iso(now()).replace(':', '')}_{engine}_{job_name}.log"
+    if engine in ("claude", "local"):
+        tools = Config.tools(cfg.worker.get("review_tools" if read_only else "allowed_tools"))
+        cmd = [ec.get("command", "claude"), "-p", prompt,
+               "--max-turns", str(ec.get("max_turns_per_job", 40)),
+               "--output-format", "text"]
+        cmd += ["--permission-mode", "default" if read_only else "acceptEdits"]
+        if tools:
+            cmd += ["--allowedTools", tools]
+        dis = Config.tools(cfg.worker.get("disallowed_tools"))
+        if dis:
+            cmd += ["--disallowedTools", dis]
+        if engine == "local":
+            env["ANTHROPIC_BASE_URL"] = ec["base_url"]
+            env["ANTHROPIC_AUTH_TOKEN"] = str(ec.get("auth_token", "lmstudio"))
+            env.pop("ANTHROPIC_API_KEY", None)
+            for var in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                        "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+                env[var] = ec["model"]
+            cmd += ["--model", ec["model"]]
+    elif engine == "codex":
+        cmd = [ec.get("command", "codex"), "exec",
+               "--sandbox", "read-only" if read_only else "workspace-write",
+               "-C", str(cwd), prompt]
+    else:
+        raise SystemExit(f"no adapter for engine '{engine}' — add one in run_engine()")
+    log(f"engine {engine} start ({job_name}); log: {logf}")
+    res = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True,
+                         timeout=int(ec.get("timeout_minutes", 90)) * 60)
+    out = (res.stdout or "") + "\n" + (res.stderr or "")
+    logf.write_text(out)
+    pats = cfg.shared.get("limit_error_patterns", [])
+    hit = res.returncode != 0 and any(p.lower() in out.lower() for p in pats)
+    if "FACTORY-RESULT:" not in out and any(p.lower() in out.lower() for p in pats):
+        hit = True
+    return out, hit
+
+
+# ----------------------------------------------------------------- selection helpers
+def risk_points(labels: set[str], item: dict) -> tuple[str, int]:
+    risk = label_value(labels, "risk", "medium")
+    pts = item.get("points")
+    try:
+        pts = int(float(pts)) if pts not in (None, "") else 3
+    except ValueError:
+        pts = 3
+    return risk, pts
+
+
+def eligible_builder(cfg: Config, engine: str, labels: set[str], item: dict) -> bool:
+    rule = cfg.shared["routing"]["builder"].get(engine)
+    if not rule:
+        return False
+    want = label_value(labels, "engine", "any")
+    if want not in ("any", engine):
+        return False
+    risk, pts = risk_points(labels, item)
+    return pts <= rule["max_points"] and risk in rule["risks"]
+
+
+def board_issues_in(board: Board, cfg: Config, stage: str) -> list[dict]:
+    repos = set(cfg.shared["repos"])
+    out = []
+    for it in board.items():
+        c = it.get("content") or {}
+        if board.stage_of(it) == stage and c.get("type") == "Issue" and c.get("repository") in repos:
+            out.append(it)
+    return out
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40]
+
+
+# ----------------------------------------------------------------- roles
+class Worker:
+    def __init__(self, cfg: Config, engine: str | None, dry: bool):
+        self.cfg, self.engine, self.dry = cfg, engine, dry
+        self.board = Board(cfg)
+        self.ledger = Ledger(cfg)
+        self.allowed = set(cfg.shared.get("allowed_authors", []))
+
+    # ---------- builder
+    def builder(self) -> bool:
+        for it in board_issues_in(self.board, self.cfg, "Ready"):
+            c = it["content"]
+            repo, num = c["repository"], c["number"]
+            iss = issue_view(repo, num)
+            labels = labels_of(iss)
+            if self.allowed and iss["author"]["login"] not in self.allowed:
+                continue
+            if not eligible_builder(self.cfg, self.engine, labels, it):
+                continue
+            if current_claim(iss["comments"]):
+                continue
+            ok, why = self.ledger.can_start(self.engine)
+            if not ok:
+                log(f"budget: {why}")
+                return False
+            nonce = try_claim(self.cfg, repo, num, dry=self.dry)
+            if not nonce:
+                continue
+            self.board.move(iss["url"], "In Progress", self.dry)
+            try:
+                self._build(repo, iss, labels, nonce)
+            except Exception as e:  # never leave a claim dangling
+                log(f"error: {e}")
+                comment(repo, num, f"factory-failed: {self.engine} script error: {e}", dry=self.dry)
+                self.board.move(iss["url"], "Ready", self.dry)
+                release(self.cfg, repo, num, nonce, "error", dry=self.dry)
+            return True
+        return False
+
+    def _build(self, repo: str, iss: dict, labels: set[str], nonce: str) -> None:
+        num = iss["number"]
+        branch = f"f/{num}-{slug(iss['title'])}"
+        existing = remote_branch_exists(self.cfg, repo, branch)
+        wt = worktree(self.cfg, repo, branch, existing)
+        handoff = latest_marked_comment(iss["comments"], "factory-handoff:")
+        feedback = ""
+        pr = self._pr_for_branch(repo, branch)
+        if pr and "rework" in labels:
+            prv = gh_json(["pr", "view", str(pr), "-R", repo, "--json", "comments,reviews"])
+            texts = [c["body"] for c in prv.get("comments", []) + prv.get("reviews", [])
+                     if "VERDICT: changes" in c.get("body", "")]
+            feedback = texts[-1] if texts else ""
+        prompt = fill(load_prompt("builder"), {
+            "REPO": repo, "ISSUE_NUMBER": num, "ISSUE_TITLE": iss["title"],
+            "ISSUE_BODY": iss["body"], "BRANCH": branch, "WORKER_ID": self.cfg.worker_id,
+            "ENGINE": self.engine, "HANDOFF_NOTES": handoff, "REVIEW_FEEDBACK": feedback})
+        self.ledger.record(engine=self.engine, event="job", role="builder", issue=f"{repo}#{num}")
+        out, hit = run_engine(self.cfg, self.engine, prompt, wt, job_name=f"build{num}")
+        status, summary = result_line(out)
+        commit_all(wt, f"#{num}: work in progress ({self.engine})")
+        if hit:
+            self.ledger.record(engine=self.engine, event="limit")
+            status = "handoff"
+        if status == "ok" and has_new_commits(self.cfg, wt):
+            push(wt, branch, force_with_lease=existing, dry=self.dry)
+            body = block(out, "PR BODY") or summary
+            body = f"{body}\n\nCloses #{num}\n\nBuilt-by: {self.engine}\nWorker: {self.cfg.worker_id}\n"
+            if pr:
+                comment(repo, pr, f"Rework pushed by {self.engine}.\n\n{body}", kind="pr", dry=self.dry)
+                edit_labels(repo, pr, remove=["verdict:changes", "verdict:approved"], kind="pr", dry=self.dry)
+            elif not self.dry:
+                url = sh(["gh", "pr", "create", "-R", repo, "--head", branch,
+                          "--base", self.cfg.shared.get("base_branch", "main"),
+                          "--title", f"{iss['title']} (#{num})", "--body-file", "-"],
+                         input_text=body).strip()
+                pr_labels = [l for l in labels if l.startswith(("risk:", "type:", "area:"))]
+                if pr_labels:
+                    edit_labels(repo, int(url.rstrip("/").split("/")[-1]), add=pr_labels, kind="pr")
+            edit_labels(repo, num, remove=["rework"], dry=self.dry)
+            self.board.move(iss["url"], "In Review", self.dry)
+            release(self.cfg, repo, num, nonce, "pr-opened", dry=self.dry)
+        elif status == "blocked":
+            comment(repo, num, f"factory-blocked: {summary}\n\n@{' @'.join(self.cfg.shared['humans'])}",
+                    dry=self.dry)
+            edit_labels(repo, num, add=["needs-human"], dry=self.dry)
+            self.board.move(iss["url"], "Needs Human", self.dry)
+            release(self.cfg, repo, num, nonce, "blocked", dry=self.dry)
+        elif status == "handoff":
+            if has_new_commits(self.cfg, wt):
+                push(wt, branch, force_with_lease=existing, dry=self.dry)
+            notes = block(out, "HANDOFF") or ("Usage limit reached; branch pushed as-is." if hit else summary)
+            comment(repo, num, f"factory-handoff: {self.engine} on {self.cfg.worker_id}\n"
+                               f"Branch: `{branch}`\n\n{notes}", dry=self.dry)
+            self.board.move(iss["url"], "Ready", self.dry)
+            release(self.cfg, repo, num, nonce, "handoff", dry=self.dry)
+        else:  # failed, or "ok" without any commits
+            if status == "ok":
+                summary = "engine reported ok but produced no commits"
+            if has_new_commits(self.cfg, wt):  # e.g. turn limit hit mid-task: keep the work
+                push(wt, branch, force_with_lease=existing, dry=self.dry)
+                comment(repo, num, f"factory-handoff: {self.engine} on {self.cfg.worker_id} stopped early "
+                                   f"({summary}). Partial work is on branch `{branch}`.", dry=self.dry)
+            fails = sum(1 for c in iss["comments"] if c["body"].startswith(f"factory-failed: {self.engine}")) + 1
+            comment(repo, num, f"factory-failed: {self.engine} attempt {fails}: {summary}", dry=self.dry)
+            r = self.cfg.shared["routing"]
+            if self.engine == "local" and fails >= r.get("escalate_local_after_failures", 2):
+                to = r.get("escalate_to", "claude")
+                edit_labels(repo, num, add=[f"engine:{to}"],
+                            remove=[l for l in labels if l.startswith("engine:")], dry=self.dry)
+                comment(repo, num, f"Escalated to engine:{to} after {fails} local attempts.", dry=self.dry)
+            self.board.move(iss["url"], "Ready", self.dry)
+            release(self.cfg, repo, num, nonce, "failed", dry=self.dry)
+
+    def _pr_for_branch(self, repo: str, branch: str) -> int | None:
+        prs = gh_json(["pr", "list", "-R", repo, "--head", branch, "--state", "open", "--json", "number"])
+        return prs[0]["number"] if prs else None
+
+    # ---------- reviewer
+    def reviewer(self) -> bool:
+        rule = self.cfg.shared["routing"]["reviewer"].get(self.engine)
+        if not rule:
+            log(f"engine {self.engine} is not allowed to review")
+            return False
+        for repo in self.cfg.shared["repos"]:
+            prs = gh_json(["pr", "list", "-R", repo, "--state", "open", "--json",
+                           "number,title,body,labels,headRefName,author,isDraft,url"])
+            for pr in prs:
+                labels = labels_of(pr)
+                if pr["isDraft"] or not pr["headRefName"].startswith("f/"):
+                    continue
+                if labels & {"verdict:approved", "verdict:changes"}:
+                    continue
+                built = re.search(r"^Built-by:\s*(\S+)", pr["body"] or "", re.M)
+                if built and built.group(1) == self.engine:
+                    continue
+                if label_value(labels, "risk", "medium") not in rule["risks"]:
+                    continue
+                prv = gh_json(["pr", "view", str(pr["number"]), "-R", repo, "--json", "comments"])
+                if current_claim(prv["comments"]):
+                    continue
+                ok, why = self.ledger.can_start(self.engine)
+                if not ok:
+                    log(f"budget: {why}")
+                    return False
+                nonce = try_claim(self.cfg, repo, pr["number"], kind="pr", dry=self.dry)
+                if not nonce:
+                    continue
+                try:
+                    self._review(repo, pr, labels)
+                finally:
+                    release(self.cfg, repo, pr["number"], nonce, "reviewed", kind="pr", dry=self.dry)
+                return True
+        return False
+
+    def _review(self, repo: str, pr: dict, labels: set[str]) -> None:
+        n = pr["number"]
+        m = re.search(r"(?:Closes|Fixes|Resolves)\s+#(\d+)", pr["body"] or "", re.I)
+        iss = issue_view(repo, int(m.group(1))) if m else {"title": "", "body": "", "url": None}
+        wt = worktree(self.cfg, repo, pr["headRefName"], True)
+        diff_path = self.cfg.work_dir / "work" / f"pr{n}.diff"
+        diff_path.write_text(sh(["gh", "pr", "diff", str(n), "-R", repo]))
+        prompt = fill(load_prompt("reviewer"), {
+            "REPO": repo, "PR_NUMBER": n, "PR_BODY": pr["body"], "PR_DIFF_PATH": diff_path,
+            "ISSUE_TITLE": iss["title"], "ISSUE_BODY": iss["body"], "ENGINE": self.engine})
+        self.ledger.record(engine=self.engine, event="job", role="reviewer", pr=f"{repo}#{n}")
+        out, hit = run_engine(self.cfg, self.engine, prompt, wt, read_only=True, job_name=f"review{n}")
+        if hit:
+            self.ledger.record(engine=self.engine, event="limit")
+        review = block(out, "REVIEW")
+        if not review or "VERDICT:" not in review:
+            log("no usable review produced; leaving PR for another reviewer")
+            return
+        approved = re.search(r"VERDICT:\s*approved", review, re.I) is not None
+        body = f"{review}\n\n_Reviewed-by: {self.engine} on {self.cfg.worker_id}_"
+        me = self.cfg.worker.get("github_user")
+        own = pr["author"]["login"] == me
+        if not self.dry:
+            flag = "--comment" if own else ("--approve" if approved else "--request-changes")
+            sh(["gh", "pr", "review", str(n), "-R", repo, flag, "--body-file", "-"], input_text=body)
+        verdict = "verdict:approved" if approved else "verdict:changes"
+        edit_labels(repo, n, add=[verdict], kind="pr", dry=self.dry)
+        if iss.get("url"):
+            if approved:
+                self.board.move(iss["url"], "Merging", self.dry)
+            else:
+                rounds = sum(1 for c in iss.get("comments", []) if c["body"].startswith("factory-rework")) + 1
+                comment(repo, iss["number"], f"factory-rework: round {rounds} (PR #{n})", dry=self.dry)
+                if rounds >= self.cfg.shared["limits"].get("max_rework_cycles", 3):
+                    edit_labels(repo, iss["number"], add=["needs-human"], dry=self.dry)
+                    self.board.move(iss["url"], "Needs Human", self.dry)
+                else:
+                    edit_labels(repo, iss["number"], add=["rework"], dry=self.dry)
+                    self.board.move(iss["url"], "Ready", self.dry)
+
+    # ---------- integrator (rules, not a model)
+    def integrator(self) -> bool:
+        did = False
+        for repo in self.cfg.shared["repos"]:
+            prs = gh_json(["pr", "list", "-R", repo, "--state", "open", "--label", "verdict:approved",
+                           "--json", "number,body,labels,headRefName,mergeStateStatus,statusCheckRollup,createdAt"])
+            for pr in sorted(prs, key=lambda p: p["createdAt"]):
+                labels = labels_of(pr)
+                n = pr["number"]
+                m = re.search(r"(?:Closes|Fixes|Resolves)\s+#(\d+)", pr["body"] or "", re.I)
+                iss = issue_view(repo, int(m.group(1))) if m else None
+                risk = label_value(labels | (labels_of(iss) if iss else set()), "risk", "medium")
+                if risk == "high" and "human-approved" not in labels | (labels_of(iss) if iss else set()):
+                    continue
+                checks = pr.get("statusCheckRollup") or []
+                states = {(c.get("conclusion") or c.get("state") or "").upper() for c in checks}
+                if states & {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT"}:
+                    continue
+                if states & {"PENDING", "IN_PROGRESS", "QUEUED", ""} and checks:
+                    continue
+                mss = pr.get("mergeStateStatus", "")
+                if mss == "BEHIND":
+                    log(f"PR #{n} behind; updating branch")
+                    if not self.dry:
+                        sh(["gh", "pr", "update-branch", str(n), "-R", repo], check=False)
+                    did = True
+                    continue
+                if mss == "DIRTY":
+                    self._resolve_conflict(repo, pr, iss)
+                    did = True
+                    continue
+                if mss in ("CLEAN", "HAS_HOOKS", "UNSTABLE", "UNKNOWN"):
+                    log(f"merging PR #{n}")
+                    if not self.dry:
+                        sh(["gh", "pr", "merge", str(n), "-R", repo, "--squash", "--delete-branch"])
+                    if iss:
+                        self.board.move(iss["url"], "Done", self.dry)
+                    return True  # one merge per pass
+        return did
+
+    def _resolve_conflict(self, repo: str, pr: dict, iss: dict | None) -> None:
+        engine = "local" if "local" in self.cfg.worker.get("engines", {}) else self.engine
+        branch = pr["headRefName"]
+        if not engine:
+            comment(repo, pr["number"], "Merge conflict; needs a builder to rebase.", kind="pr", dry=self.dry)
+            return
+        wt = worktree(self.cfg, repo, branch, True)
+        prompt = fill(load_prompt("integrator"), {"BRANCH": branch})
+        out, _ = run_engine(self.cfg, engine, prompt, wt, job_name=f"rebase{pr['number']}")
+        status, summary = result_line(out)
+        if status == "ok":
+            push(wt, branch, force_with_lease=True, dry=self.dry)
+            edit_labels(repo, pr["number"], remove=["verdict:approved"], kind="pr", dry=self.dry)
+            comment(repo, pr["number"], "Rebased onto main to resolve conflicts; needs a fresh review.",
+                    kind="pr", dry=self.dry)
+            if iss:
+                self.board.move(iss["url"], "In Review", self.dry)
+        else:
+            comment(repo, pr["number"], f"Could not resolve conflicts automatically: {summary}",
+                    kind="pr", dry=self.dry)
+            if iss:
+                edit_labels(repo, iss["number"], add=["rework"], dry=self.dry)
+                self.board.move(iss["url"], "Ready", self.dry)
+
+    # ---------- groomer
+    def groomer(self) -> bool:
+        ready = len(board_issues_in(self.board, self.cfg, "Ready"))
+        if ready >= self.cfg.shared["board"].get("ready_wip", 6):
+            log("Ready is full")
+            return False
+        for it in board_issues_in(self.board, self.cfg, "Backlog"):
+            c = it["content"]
+            repo, num = c["repository"], c["number"]
+            iss = issue_view(repo, num)
+            labels = labels_of(iss)
+            if labels & {"type:epic", "needs-split", "needs-human"} or current_claim(iss["comments"]):
+                continue
+            nonce = try_claim(self.cfg, repo, num, dry=self.dry)
+            if not nonce:
+                continue
+            try:
+                self._groom(repo, iss, labels)
+            finally:
+                release(self.cfg, repo, num, nonce, "groomed", dry=self.dry)
+            return True
+        return False
+
+    def _groom(self, repo: str, iss: dict, labels: set[str]) -> None:
+        num = iss["number"]
+        wt = worktree(self.cfg, repo, f"groom-{num}", False)
+        prompt = fill(load_prompt("groomer"), {"ISSUE_NUMBER": num, "ISSUE_TITLE": iss["title"],
+                                               "ISSUE_BODY": iss["body"]})
+        self.ledger.record(engine=self.engine, event="job", role="groomer", issue=f"{repo}#{num}")
+        out, _ = run_engine(self.cfg, self.engine, prompt, wt, read_only=True, job_name=f"groom{num}")
+        raw = block(out, "GROOM JSON")
+        try:
+            g = json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            g = None
+        if not g:
+            log("groomer produced no JSON")
+            return
+        if g.get("new_body") and not self.dry:
+            sh(["gh", "issue", "edit", str(num), "-R", repo, "--body-file", "-"], input_text=g["new_body"])
+        old = [l for l in labels if l.startswith(("risk:", "engine:"))]
+        new = [f"risk:{g.get('risk', 'medium')}", f"engine:{g.get('engine', 'any')}"]
+        edit_labels(repo, num, add=new, remove=[l for l in old if l not in new], dry=self.dry)
+        if not self.dry and g.get("points"):
+            it = self.board.find_item(iss["url"])
+            if it:
+                self.board.set_number(it["id"], "Points", g["points"])
+        comment(repo, num, f"factory-groom: {g.get('decision')} — {g.get('reason', '')}", dry=self.dry)
+        d = g.get("decision")
+        if d == "ready":
+            self.board.move(iss["url"], "Ready", self.dry)
+        elif d == "split":
+            edit_labels(repo, num, add=["needs-split"], dry=self.dry)
+        elif d == "blocked":
+            refs = " ".join(f"#{b}" for b in g.get("blocked_by", []))
+            comment(repo, num, f"blocked-by {refs}", dry=self.dry)
+            self.board.move(iss["url"], "Blocked", self.dry)
+        else:
+            comment(repo, num, f"Question for humans: {g.get('question', '')}", dry=self.dry)
+            edit_labels(repo, num, add=["needs-human"], dry=self.dry)
+            self.board.move(iss["url"], "Needs Human", self.dry)
+
+    # ---------- one-shot roles
+    def run_role(self, role: str, repo: str, issue: int | None, milestones: str) -> None:
+        iss = issue_view(repo, issue) if issue else {"number": 0, "title": role, "body": "", "url": None,
+                                                     "comments": []}
+        branch = f"f/{iss['number']}-{role}"
+        wt = worktree(self.cfg, repo, branch, False)
+        open_issues = ""
+        if role in ("slicer", "verifier"):
+            lst = gh_json(["issue", "list", "-R", repo, "--state", "open", "-L", "300",
+                           "--json", "number,title"])
+            open_issues = "\n".join(f"#{i['number']} {i['title']}" for i in lst)
+        decision = latest_marked_comment(iss.get("comments", []), "decision:")
+        adr_dir = wt / "docs" / "adr"
+        adr_num = f"{len(list(adr_dir.glob('*.md'))) + 1:04d}" if adr_dir.exists() else "0001"
+        merged = ""
+        if role == "scribe":
+            lst = gh_json(["pr", "list", "-R", repo, "--state", "merged", "-L", "30",
+                           "--json", "number,title,body"])
+            merged = "\n\n".join(f"#{p['number']} {p['title']}\n{(p['body'] or '')[:800]}" for p in lst)
+        prompt = fill(load_prompt(role), {
+            "REPO": repo, "ISSUE_NUMBER": iss["number"], "ISSUE_TITLE": iss["title"],
+            "ISSUE_BODY": iss["body"], "MILESTONES": milestones, "MILESTONE": milestones,
+            "OPEN_ISSUES": open_issues, "HUMAN_DECISION": decision, "ADR_NUMBER": adr_num,
+            "MERGED_PRS": merged, "ENGINE": self.engine, "WORKER_ID": self.cfg.worker_id})
+        ok, why = self.ledger.can_start(self.engine)
+        if not ok:
+            raise SystemExit(f"budget: {why}")
+        self.ledger.record(engine=self.engine, event="job", role=role, issue=f"{repo}#{iss['number']}")
+        out, hit = run_engine(self.cfg, self.engine, prompt, wt,
+                              read_only=role in ("slicer", "verifier"), job_name=role)
+        if hit:
+            self.ledger.record(engine=self.engine, event="limit")
+        status, summary = result_line(out)
+        log(f"{role}: {status} {summary}")
+        if role in ("slicer", "verifier"):
+            if role == "verifier" and issue:
+                comment(repo, issue, f"### Verifier report\n\n{block(out, 'VERIFY') or summary}", dry=self.dry)
+            raw = block(out, "ISSUES JSON")
+            if raw:
+                create_issues(self, repo, json.loads(raw), epic=issue)
+            return
+        if role == "architect" and not decision:
+            for m in re.finditer(r"===\s*DECISION:\s*(.+?)\s*===\s*\n(.*?)(?====\s*(?:DECISION:|END)|\Z)",
+                                 out, re.S):
+                title, body = m.group(1).strip(), m.group(2).strip()
+                body += f"\n\n---\nReply with `decision: <option>` and notes. Epic: #{issue}"
+                if self.dry:
+                    log(f"would create decision issue: {title}")
+                    continue
+                url = sh(["gh", "issue", "create", "-R", repo, "--title", f"Decision: {title}",
+                          "--label", "type:decision", "--label", "needs-human", "--body-file", "-"],
+                         input_text=body).strip()
+                self.board.move(url, "Needs Human")
+            return
+        commit_all(wt, f"#{iss['number']}: {role} ({self.engine})")
+        if has_new_commits(self.cfg, wt):
+            push(wt, branch, dry=self.dry)
+            body = (f"{role.title()} output for #{iss['number']}.\n\n{summary}\n\n"
+                    f"Refs #{iss['number']}\n\nBuilt-by: {self.engine}\n")
+            if not self.dry:
+                sh(["gh", "pr", "create", "-R", repo, "--head", branch,
+                    "--base", self.cfg.shared.get("base_branch", "main"),
+                    "--title", f"{role.title()}: {iss['title']}", "--body-file", "-",
+                    "--label", "type:docs"], input_text=body, check=False)
+            if iss.get("url") and role in ("intake", "planner"):
+                edit_labels(repo, iss["number"], add=["needs-human"], dry=self.dry)
+                self.board.move(iss["url"], "Needs Human", self.dry)
+
+
+def create_issues(w: Worker, repo: str, specs: list[dict], epic: int | None) -> None:
+    key_to_num: dict[str, int] = {}
+    existing_ms = {m["title"] for m in gh_json(["api", f"repos/{repo}/milestones?state=all&per_page=100"]) or []}
+    total = 0
+    for s in specs:
+        ms = s.get("milestone")
+        if ms and ms not in existing_ms and not w.dry:
+            sh(["gh", "api", f"repos/{repo}/milestones", "-f", f"title={ms}"], check=False)
+            existing_ms.add(ms)
+        blocked = [f"#{key_to_num[k]}" for k in s.get("blocked_by", []) if k in key_to_num]
+        body = "\n".join([
+            f"**Goal:** {s.get('goal', '')}", "",
+            "### Acceptance criteria", *[f"- [ ] {a}" for a in s.get("acceptance", [])], "",
+            "### Files likely to change", *[f"- `{f}`" for f in s.get("files", [])], "",
+            f"Points: {s.get('points', 3)} · Risk: {s.get('risk', 'medium')} · Engine: {s.get('engine', 'any')}",
+            f"Key: {s.get('key', '')}" + (f" · Epic: #{epic}" if epic else ""),
+            *([f"blocked-by {' '.join(blocked)}"] if blocked else []),
+        ])
+        labels = [f"type:{s.get('type', 'task')}", f"risk:{s.get('risk', 'medium')}",
+                  f"engine:{s.get('engine', 'any')}"]
+        if s.get("area"):
+            labels.append(f"area:{s['area']}")
+        if w.dry:
+            log(f"would create: {s.get('title')} {labels}")
+            continue
+        cmd = ["gh", "issue", "create", "-R", repo, "--title", s["title"], "--body-file", "-"]
+        for l in labels:
+            if l.startswith("area:"):  # area labels are created on demand
+                sh(["gh", "label", "create", l, "-R", repo, "--force"], check=False)
+            cmd += ["--label", l]
+        if ms:
+            cmd += ["--milestone", ms]
+        url = sh(cmd, input_text=body).strip()
+        num = int(url.rstrip("/").split("/")[-1])
+        key_to_num[s.get("key", url)] = num
+        item_id = w.board.add(url)
+        w.board._set_select(item_id, w.board.field_name, "Blocked" if blocked else "Backlog")
+        w.board.set_number(item_id, "Points", s.get("points", 3))
+        total += int(s.get("points", 3))
+    if epic:
+        comment(repo, epic, f"factory-slice: created {len(key_to_num)} issues, {total} points.", dry=w.dry)
+
+
+# ----------------------------------------------------------------- janitor (Actions)
+def janitor(cfg: Config) -> None:
+    board = Board(cfg)
+    timeout = dt.timedelta(minutes=cfg.shared["claims"]["timeout_minutes"])
+    humans = " ".join(f"@{h}" for h in cfg.shared.get("humans", []))
+    for it in board.items():
+        c = it.get("content") or {}
+        if c.get("type") != "Issue" or c.get("repository") not in cfg.shared["repos"]:
+            continue
+        repo, num, stage = c["repository"], c["number"], board.stage_of(it)
+        if stage == "In Progress":
+            iss = issue_view(repo, num)
+            cur = current_claim(iss["comments"])
+            last = parse_iso(cur[2]) if cur and cur[2] else None
+            if cur and last and now() - last > timeout:
+                comment(repo, num, f"factory-release: janitor {iso(now())} - stale claim released")
+                for a in iss.get("assignees", []):
+                    sh(["gh", "issue", "edit", str(num), "-R", repo, "--remove-assignee", a["login"]], check=False)
+                board.move(iss["url"], "Ready")
+        elif stage == "Blocked":
+            iss = issue_view(repo, num)
+            refs = re.findall(r"blocked-by\s+((?:#\d+\s*)+)", iss["body"] + "\n" +
+                              "\n".join(cm["body"] for cm in iss["comments"]))
+            nums = {int(n) for r in refs for n in re.findall(r"#(\d+)", r)}
+            if nums and all(issue_view(repo, n)["state"] == "CLOSED" for n in nums):
+                comment(repo, num, "Unblocked: all blockers closed.")
+                board.move(iss["url"], "Ready")
+        elif stage in ("Needs Human",):
+            iss = issue_view(repo, num)
+            last = max([parse_iso(cm["createdAt"]) for cm in iss["comments"]] or [now()])
+            if now() - last > dt.timedelta(hours=24):
+                comment(repo, num, f"Reminder {humans}: this card is waiting for a human decision.")
+
+
+def status(cfg: Config) -> None:
+    board = Board(cfg)
+    counts: dict[str, int] = {}
+    for it in board.items():
+        s = board.stage_of(it) or "(none)"
+        counts[s] = counts.get(s, 0) + 1
+    for col in cfg.shared["board"]["columns"]:
+        print(f"{col:12} {counts.get(col, 0)}")
+    led = Ledger(cfg)
+    for eng in cfg.worker.get("engines", {}):
+        ok, why = led.can_start(eng)
+        print(f"engine {eng:7} {'ready' if ok else why}")
+
+
+# ----------------------------------------------------------------- main
+def main() -> None:
+    p = argparse.ArgumentParser(description="software factory worker")
+    p.add_argument("--worker-config", default=None)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("work")
+    w.add_argument("--role", required=True, choices=["builder", "reviewer", "integrator", "groomer"])
+    w.add_argument("--engine", default=None)
+    g = w.add_mutually_exclusive_group()
+    g.add_argument("--loop", action="store_true")
+    g.add_argument("--once", action="store_true")
+    w.add_argument("--dry-run", action="store_true")
+    r = sub.add_parser("run")
+    r.add_argument("--role", required=True,
+                   choices=["intake", "architect", "planner", "slicer", "verifier", "scribe"])
+    r.add_argument("--engine", required=True)
+    r.add_argument("--repo", default=None)
+    r.add_argument("--issue", type=int, default=None)
+    r.add_argument("--milestones", default="")
+    r.add_argument("--dry-run", action="store_true")
+    sub.add_parser("janitor")
+    sub.add_parser("status")
+    a = p.parse_args()
+
+    cfg = Config(a.worker_config)
+    if a.cmd == "janitor":
+        return janitor(cfg)
+    if a.cmd == "status":
+        return status(cfg)
+    if a.cmd == "run":
+        repo = a.repo or cfg.shared["repos"][0]
+        return Worker(cfg, a.engine, a.dry_run).run_role(a.role, repo, a.issue, a.milestones)
+
+    if a.role != "integrator" and not a.engine:
+        raise SystemExit("--engine is required for this role")
+    if a.engine:
+        cfg.engine(a.engine)  # validate
+    wk = Worker(cfg, a.engine, a.dry_run)
+    fn = getattr(wk, a.role)
+    sh(["git", "pull", "--ff-only"], cwd=FACTORY_ROOT, check=False)  # pick up prompt changes
+    while True:
+        try:
+            did = fn()
+        except Exception as e:  # keep the loop alive
+            log(f"error: {e}")
+            did = False
+        if not a.loop:
+            break
+        if not did:
+            time.sleep(int(cfg.worker.get("poll_seconds", 300)))
+
+
+if __name__ == "__main__":
+    main()

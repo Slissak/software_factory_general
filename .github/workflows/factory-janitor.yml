@@ -1,0 +1,25 @@
+# Lives in the FACTORY repo (this kit). Serves every product repo listed in factory/factory.yml.
+# Needs secret FACTORY_GH_TOKEN: a token that can read/write issues on the product repos and
+# edit the org Project (the default GITHUB_TOKEN cannot edit org projects).
+name: factory-janitor
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # hourly
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  janitor:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.FACTORY_GH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pyyaml
+      - run: python factory/bin/factory.py janitor

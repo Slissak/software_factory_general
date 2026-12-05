@@ -1,0 +1,76 @@
+# Factory quality gates for product repos (G3 + G4 in docs/06).
+# Deterministic: no AI, no model credentials.
+name: factory-gates
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  hygiene:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      MAX_LINES: "400"
+      # Keep in sync with high_risk_paths in factory/factory.yml
+      HIGH_RISK_REGEX: '^(\.github/workflows/|AGENTS\.md|infra/|migrations/|package\.json|pyproject\.toml|requirements\.txt)'
+    steps:
+      - name: PR links an issue
+        run: |
+          body="$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json body -q .body)"
+          if ! grep -Eiq '(closes|fixes|resolves|refs) #[0-9]+' <<<"$body"; then
+            echo "::error::PR body must contain 'Closes #<issue>' (or Refs # for planning docs)"; exit 1
+          fi
+      - name: Size limit
+        run: |
+          read add del < <(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json additions,deletions -q '"\(.additions) \(.deletions)"')
+          total=$((add + del))
+          echo "changed lines: $total (limit $MAX_LINES)"
+          if [ "$total" -gt "$MAX_LINES" ]; then
+            echo "::error::PR changes $total lines; split it (limit $MAX_LINES)"; exit 1
+          fi
+      - name: Auto-label high-risk paths
+        run: |
+          if gh pr diff "$PR" -R "$GITHUB_REPOSITORY" --name-only | grep -Eq "$HIGH_RISK_REGEX"; then
+            gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label "risk:high" --remove-label "risk:low" --remove-label "risk:medium" || true
+            echo "::warning::touches high-risk paths; human approval required to merge"
+          fi
+
+  checks:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Replace with your stack's setup (setup-python, setup-node, …) once the plan picks one.
+      - name: Lint
+        run: if [ -f Makefile ] && grep -q '^lint:' Makefile; then make lint; else echo "no lint target yet"; fi
+      - name: Test
+        run: if [ -f Makefile ] && grep -q '^test:' Makefile; then make test; else echo "no test target yet"; fi
+      - name: Build
+        run: if [ -f Makefile ] && grep -q '^build:' Makefile; then make build; else echo "no build target yet"; fi
+
+  main-guard:
+    # On GitHub Free + private repos there is no branch protection. Flag direct pushes to main.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Was this push a merged PR?
+        run: |
+          prs="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" -q 'length')"
+          if [ "$prs" = "0" ]; then
+            gh issue create -R "$GITHUB_REPOSITORY" --title "Direct push to main: ${GITHUB_SHA::7}" \
+              --label needs-human \
+              --body "Commit $GITHUB_SHA was pushed to main without a PR by @$GITHUB_ACTOR. Review it and revert if needed."
+            echo "::warning::direct push to main detected"
+          fi

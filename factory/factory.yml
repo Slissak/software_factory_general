@@ -1,0 +1,61 @@
+# Shared factory configuration — committed in the factory repo.
+# No secrets here. Per-machine settings live in ~/.factory/worker.yml.
+
+org: YOUR-ORG                 # GitHub org that owns the board and repos
+project_number: 1             # GitHub Project number (see howto/01)
+repos:                        # product repos this board serves
+  - YOUR-ORG/YOUR-PRODUCT
+base_branch: main
+
+humans:                       # GitHub logins of the humans (mentioned for decisions)
+  - alice
+  - ben
+  - carol
+allowed_authors:              # only issues opened by these logins are picked by workers
+  - alice
+  - ben
+  - carol
+
+board:
+  field: Stage                # single-select field used as board columns
+  columns: [Inbox, Backlog, Ready, In Progress, In Review, Merging, Done, Blocked, Needs Human]
+  ready_wip: 6                # max cards in Ready (Groomer stops filling above this)
+
+claims:
+  timeout_minutes: 120        # janitor releases claims older than this; keep it ABOVE every
+                              # engine's timeout_minutes (default 90) in worker.yml
+
+routing:
+  builder:                    # which issues each engine may build
+    local:  {max_points: 3, risks: [low]}
+    claude: {max_points: 5, risks: [low, medium, high]}
+    codex:  {max_points: 5, risks: [low, medium]}
+  reviewer:                   # which PR risks each engine may review
+    local:  {risks: [low]}
+    claude: {risks: [low, medium, high]}
+    codex:  {risks: [low, medium]}
+  escalate_local_after_failures: 2
+  escalate_to: claude
+
+limits:
+  max_rework_cycles: 3
+  max_pr_changed_lines: 400
+
+# Text in an engine's output that means "usage limit hit" → handoff + cooldown.
+limit_error_patterns:
+  - "usage limit"
+  - "rate limit"
+  - "limit reached"
+  - "limit will reset"
+  - "quota"
+  - "429"
+
+# Paths whose change makes a PR high risk automatically (checked by factory-gates).
+high_risk_paths:
+  - ".github/workflows/"
+  - "AGENTS.md"
+  - "infra/"
+  - "migrations/"
+  - "package.json"
+  - "pyproject.toml"
+  - "requirements.txt"

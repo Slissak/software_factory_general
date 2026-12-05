@@ -1,0 +1,16 @@
+name: New project / epic (one paragraph)
+description: Describe what to build in one paragraph; the factory does the rest
+labels: ["type:epic"]
+body:
+  - type: textarea
+    id: paragraph
+    attributes:
+      label: What should we build?
+      description: One paragraph. Say who it's for, what it must do, and any hard constraints (language, platform, budget, deadline).
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else (optional)
+      description: Links, examples, things you definitely don't want.
