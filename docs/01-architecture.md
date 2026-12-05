@@ -30,7 +30,7 @@ This kit. Holds the agent prompts, config and scripts. Workers check it out once
 One per product. Contains the code plus the factory templates (`AGENTS.md`, issue/PR templates, workflows) and the planning documents (`docs/brief.md`, `docs/plan.md`, `docs/adr/`). Every agent reads `AGENTS.md` first.
 
 ### 3. Project board (GitHub Projects)
-The work queue. Fields:
+The work queue. **Each product has its own board.** Fields:
 
 | Field | Type | Values |
 |---|---|---|
@@ -59,6 +59,35 @@ Engines are adapters: `claude` (subscription), `local` (Claude Code pointed at L
 - Optional board automations (GitHub's built-in project workflows) – e.g. closed issue → Done.
 
 No model credentials ever live in Actions. AI runs only on the humans' machines.
+
+## One board per product
+
+There is **one factory repo with one `factory/factory.yml`**. It is never copied into product repos; product repos only get the templates (`AGENTS.md`, issue/PR forms, CI gates). The file holds:
+
+1. **Shared defaults** — humans, allowed authors, board columns, claim timeout, routing rules (which model may build/review what), limits, high-risk paths.
+2. **`products:`** — one entry per product: `name`, `repo`, `project_owner`, `project_number` (its own board). A product can override any default, e.g. its own `routing` or `board.ready_wip`.
+
+```yaml
+products:
+  - name: news-video
+    repo: Slissak/news-video-pipeline
+    project_number: 2
+    routing:
+      builder:
+        local: {max_points: 2, risks: [low]}   # stricter for this product only
+  - name: next-product
+    repo: Slissak/next-product
+    project_number: 3
+```
+
+`factory.yml` doesn't trigger anything by itself. Workers and the Janitor read it when they run:
+
+- `factory.py work --role builder --engine local --loop` serves **all** products, looking at each board in turn.
+- `--product news-video` limits a worker to one product (e.g. to dedicate a subscription to it).
+- `factory.py run --role planner … --product news-video` is required when there are several products.
+- The hourly Janitor cleans every product's board.
+
+Adding a product = run `bootstrap-github.sh`, paste the entry it prints under `products:`, commit.
 
 ## State machine
 

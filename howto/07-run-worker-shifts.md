@@ -21,7 +21,7 @@ python3 factory/bin/factory.py work --role builder  --engine local  --loop
 python3 factory/bin/factory.py work --role reviewer --engine claude --once
 python3 factory/bin/factory.py work --role integrator --loop           # one per team is enough
 ```
-`--once` does one job and exits; `--loop` keeps going, sleeping `poll_seconds` when there's nothing to do. Stop with Ctrl-C — the current job's claim is released when it ends; if you kill it mid-job, the Janitor releases it after the timeout.
+Workers serve every product in `factory.yml`, checking each board in turn; add `--product <name>` to focus on one. `--once` does one job and exits; `--loop` keeps going, sleeping `poll_seconds` when there's nothing to do. Stop with Ctrl-C — the current job's claim is released when it ends; if you kill it mid-job, the Janitor releases it after the timeout.
 
 ## Daily human routine (10 minutes)
 1. Look at **Needs Human**: answer questions, decide, add `human-approved` to high-risk PRs you've read.

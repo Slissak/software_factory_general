@@ -25,7 +25,31 @@ Routing rules (which engine may take which work) live in the shared [`factory/fa
 | Verifier | codex / claude | codex / claude | claude |
 | Scribe | local | local | local |
 
-The Slicer writes the first engine suggestion as an `engine:*` label; workers only pick items whose label matches their engine or is `engine:any`.
+## How a task gets matched to a model
+
+Every issue carries three tags, set by the Slicer and checked by the Groomer:
+
+| Tag | Where | Example |
+|---|---|---|
+| Points | board field `Points` | 2 |
+| Risk | label `risk:*` | `risk:low` |
+| Engine | label `engine:*` | `engine:local`, `engine:claude`, `engine:codex`, or `engine:any` |
+
+A builder worker only claims an issue when **both** checks pass:
+
+1. **The label allows its engine:** the label is its own engine or `engine:any`.
+2. **The routing rule allows the size and risk** (`routing.builder` in `factory.yml`):
+   ```yaml
+   local:  {max_points: 3, risks: [low]}               # free, weaker: small + safe only
+   claude: {max_points: 5, risks: [low, medium, high]} # strong, limited: anything
+   codex:  {max_points: 5, risks: [low, medium]}
+   ```
+
+So a 2-point low-risk `engine:any` task can go to whoever is free, and the always-on local model usually wins it. A 5-point medium-risk task can never go to the local model, even if it's labelled `engine:any`. Reviews follow `routing.reviewer` the same way, and **never** go to the engine that built the PR.
+
+Rules of thumb the Slicer follows: `engine:local` for well-specified 1–3 point low-risk work; `engine:claude`/`engine:codex` for 5 points, medium/high risk, tricky algorithms or design-heavy code; `engine:any` when either could do it.
+
+Each product can override these rules in its `products:` entry (e.g. trust the local model with less on a product with a tricky codebase). Humans can relabel any card at any time to steer it.
 
 **Escalation:** if the local builder fails an issue twice (CI red after its own fix attempt, or review requests changes twice), the worker relabels it `engine:claude` (or `engine:codex`) and adds a comment explaining why. This keeps the free worker busy without burning subscription time on retries.
 
@@ -72,6 +96,6 @@ The worker also posts a handoff automatically if the CLI exits with a limit erro
 ## Multiple humans, no shared keys
 
 - Each person runs workers under **their own GitHub account** and **their own model login**.
-- The board is shared; claims show whose machine took a task.
+- Each product's board is shared by everyone; claims show whose machine took a task.
 - Because the PR author is that person's account, a reviewer worker on a **different person's** account can leave a real GitHub approval. If the same account built and reviewed, the verdict is given with labels and a review comment instead (GitHub does not let you approve your own PR).
 - Humans pick a role for each shift (e.g. "my Claude reviews this afternoon") by choosing the `--role` they start the worker with. See [howto 07](../howto/07-run-worker-shifts.md).

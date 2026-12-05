@@ -6,8 +6,10 @@ Prereqs: [01](01-github-setup.md) and at least one Claude worker ([03](03-claude
 ```bash
 cd ~/factory
 factory/bin/bootstrap-github.sh <ORG> <product> --private
-# add the repo and project number to factory/factory.yml, commit, push
+# paste the printed entry under products: in factory/factory.yml, commit, push
 ```
+
+With several products, add `--product <name>` to every `run` command below (and to `work` if a worker should serve only this product).
 
 ## Step 1 — Write the paragraph (human, 5 min)
 New issue in the product repo → template **"New project / epic (one paragraph)"**. Say who it's for, what it must do, and hard constraints. Add it to the board in **Inbox**.

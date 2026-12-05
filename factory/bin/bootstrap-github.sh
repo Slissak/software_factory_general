@@ -103,7 +103,13 @@ Done.
   project number:  $PROJECT_NUMBER
 
 Next:
-  1. Put org/project_number/repos in factory/factory.yml and commit.
+  1. Add this entry under "products:" in factory/factory.yml, then commit and push:
+
+       - name: $NAME
+         repo: $REPO
+         project_owner: $ORG
+         project_number: $PROJECT_NUMBER
+
   2. Open the project in the browser → Board view → "Column by" → Stage.
   3. Add the secret FACTORY_GH_TOKEN to $REPO (see howto/01-github-setup.md, step 6).
 EOF

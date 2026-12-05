@@ -56,10 +56,14 @@ The hourly Janitor runs in the factory repo and needs to edit issues on product 
 This is a GitHub token only. **No model/AI credentials go into GitHub, ever.**
 
 ## 7. Configure the factory
-Edit `factory/factory.yml`: `org`, `project_number`, `repos`, `humans`, `allowed_authors`. Commit and push. Every worker picks the change up on its next start.
+Edit `factory/factory.yml`:
+- the shared defaults at the top: `humans`, `allowed_authors` (your three GitHub logins), and the routing rules if you want to change them;
+- one entry under `products:` for this product — paste the snippet `bootstrap-github.sh` printed (name, repo, project owner, project number).
+
+Commit and push. Every worker picks the change up on its next start. See [docs/01 · One board per product](../docs/01-architecture.md#one-board-per-product).
 
 ## 8. Check
 ```bash
 python3 factory/bin/factory.py status
 ```
-You should see every column with 0 items. Then continue with [02 · Worker machine](02-worker-machine-setup.md).
+You should see each product with every column at 0 items. Then continue with [02 · Worker machine](02-worker-machine-setup.md).

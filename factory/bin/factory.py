@@ -103,6 +103,14 @@ def fill(template: str, values: dict) -> str:
 
 
 # ----------------------------------------------------------------- config
+def deep_merge(base: dict, over: dict) -> dict:
+    """Return base updated with over; nested dicts are merged, everything else replaced."""
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
 class Config:
     def __init__(self, worker_path: str | None):
         self.shared = yaml.safe_load((FACTORY_ROOT / "factory" / "factory.yml").read_text())
@@ -111,6 +119,22 @@ class Config:
         self.work_dir = Path(os.path.expanduser(self.worker.get("work_dir", "~/.factory")))
         for sub in ("logs", "repos", "work"):
             (self.work_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    def products(self, only: str | None = None) -> list[dict]:
+        """Products from factory.yml, each merged with the shared defaults."""
+        prods = self.shared.get("products") or []
+        if not prods:
+            raise SystemExit("factory.yml has no products: list")
+        out = []
+        for pr in prods:
+            if only and pr["name"] != only:
+                continue
+            merged = deep_merge({k: v for k, v in self.shared.items() if k != "products"}, pr)
+            merged.setdefault("project_owner", pr["repo"].split("/")[0])
+            out.append(merged)
+        if only and not out:
+            raise SystemExit(f"no product named '{only}' in factory.yml")
+        return out
 
     @property
     def worker_id(self) -> str:
@@ -129,11 +153,12 @@ class Config:
 
 # ----------------------------------------------------------------- board (GitHub Projects)
 class Board:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, product: dict):
         self.cfg = cfg
-        self.org = cfg.shared["org"]
-        self.number = str(cfg.shared["project_number"])
-        self.field_name = cfg.shared["board"]["field"]
+        self.product = product
+        self.org = product["project_owner"]
+        self.number = str(product["project_number"])
+        self.field_name = product["board"]["field"]
         self._meta = None
 
     def meta(self) -> dict:
@@ -432,8 +457,8 @@ def risk_points(labels: set[str], item: dict) -> tuple[str, int]:
     return risk, pts
 
 
-def eligible_builder(cfg: Config, engine: str, labels: set[str], item: dict) -> bool:
-    rule = cfg.shared["routing"]["builder"].get(engine)
+def eligible_builder(prod: dict, engine: str, labels: set[str], item: dict) -> bool:
+    rule = prod["routing"]["builder"].get(engine)
     if not rule:
         return False
     want = label_value(labels, "engine", "any")
@@ -443,8 +468,8 @@ def eligible_builder(cfg: Config, engine: str, labels: set[str], item: dict) -> 
     return pts <= rule["max_points"] and risk in rule["risks"]
 
 
-def board_issues_in(board: Board, cfg: Config, stage: str) -> list[dict]:
-    repos = set(cfg.shared["repos"])
+def board_issues_in(board: Board, stage: str) -> list[dict]:
+    repos = {board.product["repo"]}
     out = []
     for it in board.items():
         c = it.get("content") or {}
@@ -459,22 +484,36 @@ def slug(text: str) -> str:
 
 # ----------------------------------------------------------------- roles
 class Worker:
-    def __init__(self, cfg: Config, engine: str | None, dry: bool):
+    def __init__(self, cfg: Config, engine: str | None, dry: bool, product: str | None = None):
         self.cfg, self.engine, self.dry = cfg, engine, dry
-        self.board = Board(cfg)
         self.ledger = Ledger(cfg)
-        self.allowed = set(cfg.shared.get("allowed_authors", []))
+        self.boards = [Board(cfg, p) for p in cfg.products(product)]
+        self.use(self.boards[0])
+
+    def use(self, board: Board) -> None:
+        """Switch the worker to one product: its board, repo and rules."""
+        self.board, self.prod, self.repo = board, board.product, board.product["repo"]
+        self.allowed = set(self.prod.get("allowed_authors", []))
+
+    def run(self, role: str) -> bool:
+        """One pass of a role over every product this worker serves; True if it did work."""
+        for b in self.boards:
+            self.use(b)
+            log(f"[{self.prod['name']}] {role}")
+            if getattr(self, role)():
+                return True
+        return False
 
     # ---------- builder
     def builder(self) -> bool:
-        for it in board_issues_in(self.board, self.cfg, "Ready"):
+        for it in board_issues_in(self.board, "Ready"):
             c = it["content"]
             repo, num = c["repository"], c["number"]
             iss = issue_view(repo, num)
             labels = labels_of(iss)
             if self.allowed and iss["author"]["login"] not in self.allowed:
                 continue
-            if not eligible_builder(self.cfg, self.engine, labels, it):
+            if not eligible_builder(self.prod, self.engine, labels, it):
                 continue
             if current_claim(iss["comments"]):
                 continue
@@ -529,7 +568,7 @@ class Worker:
                 edit_labels(repo, pr, remove=["verdict:changes", "verdict:approved"], kind="pr", dry=self.dry)
             elif not self.dry:
                 url = sh(["gh", "pr", "create", "-R", repo, "--head", branch,
-                          "--base", self.cfg.shared.get("base_branch", "main"),
+                          "--base", self.prod.get("base_branch", "main"),
                           "--title", f"{iss['title']} (#{num})", "--body-file", "-"],
                          input_text=body).strip()
                 pr_labels = [l for l in labels if l.startswith(("risk:", "type:", "area:"))]
@@ -539,7 +578,7 @@ class Worker:
             self.board.move(iss["url"], "In Review", self.dry)
             release(self.cfg, repo, num, nonce, "pr-opened", dry=self.dry)
         elif status == "blocked":
-            comment(repo, num, f"factory-blocked: {summary}\n\n@{' @'.join(self.cfg.shared['humans'])}",
+            comment(repo, num, f"factory-blocked: {summary}\n\n@{' @'.join(self.prod['humans'])}",
                     dry=self.dry)
             edit_labels(repo, num, add=["needs-human"], dry=self.dry)
             self.board.move(iss["url"], "Needs Human", self.dry)
@@ -561,7 +600,7 @@ class Worker:
                                    f"({summary}). Partial work is on branch `{branch}`.", dry=self.dry)
             fails = sum(1 for c in iss["comments"] if c["body"].startswith(f"factory-failed: {self.engine}")) + 1
             comment(repo, num, f"factory-failed: {self.engine} attempt {fails}: {summary}", dry=self.dry)
-            r = self.cfg.shared["routing"]
+            r = self.prod["routing"]
             if self.engine == "local" and fails >= r.get("escalate_local_after_failures", 2):
                 to = r.get("escalate_to", "claude")
                 edit_labels(repo, num, add=[f"engine:{to}"],
@@ -576,11 +615,11 @@ class Worker:
 
     # ---------- reviewer
     def reviewer(self) -> bool:
-        rule = self.cfg.shared["routing"]["reviewer"].get(self.engine)
+        rule = self.prod["routing"]["reviewer"].get(self.engine)
         if not rule:
             log(f"engine {self.engine} is not allowed to review")
             return False
-        for repo in self.cfg.shared["repos"]:
+        for repo in [self.repo]:
             prs = gh_json(["pr", "list", "-R", repo, "--state", "open", "--json",
                            "number,title,body,labels,headRefName,author,isDraft,url"])
             for pr in prs:
@@ -644,7 +683,7 @@ class Worker:
             else:
                 rounds = sum(1 for c in iss.get("comments", []) if c["body"].startswith("factory-rework")) + 1
                 comment(repo, iss["number"], f"factory-rework: round {rounds} (PR #{n})", dry=self.dry)
-                if rounds >= self.cfg.shared["limits"].get("max_rework_cycles", 3):
+                if rounds >= self.prod["limits"].get("max_rework_cycles", 3):
                     edit_labels(repo, iss["number"], add=["needs-human"], dry=self.dry)
                     self.board.move(iss["url"], "Needs Human", self.dry)
                 else:
@@ -654,7 +693,7 @@ class Worker:
     # ---------- integrator (rules, not a model)
     def integrator(self) -> bool:
         did = False
-        for repo in self.cfg.shared["repos"]:
+        for repo in [self.repo]:
             prs = gh_json(["pr", "list", "-R", repo, "--state", "open", "--label", "verdict:approved",
                            "--json", "number,body,labels,headRefName,mergeStateStatus,statusCheckRollup,createdAt"])
             for pr in sorted(prs, key=lambda p: p["createdAt"]):
@@ -717,11 +756,11 @@ class Worker:
 
     # ---------- groomer
     def groomer(self) -> bool:
-        ready = len(board_issues_in(self.board, self.cfg, "Ready"))
-        if ready >= self.cfg.shared["board"].get("ready_wip", 6):
+        ready = len(board_issues_in(self.board, "Ready"))
+        if ready >= self.prod["board"].get("ready_wip", 6):
             log("Ready is full")
             return False
-        for it in board_issues_in(self.board, self.cfg, "Backlog"):
+        for it in board_issues_in(self.board, "Backlog"):
             c = it["content"]
             repo, num = c["repository"], c["number"]
             iss = issue_view(repo, num)
@@ -838,7 +877,7 @@ class Worker:
                     f"Refs #{iss['number']}\n\nBuilt-by: {self.engine}\n")
             if not self.dry:
                 sh(["gh", "pr", "create", "-R", repo, "--head", branch,
-                    "--base", self.cfg.shared.get("base_branch", "main"),
+                    "--base", self.prod.get("base_branch", "main"),
                     "--title", f"{role.title()}: {iss['title']}", "--body-file", "-",
                     "--label", "type:docs"], input_text=body, check=False)
             if iss.get("url") and role in ("intake", "planner"):
@@ -891,12 +930,21 @@ def create_issues(w: Worker, repo: str, specs: list[dict], epic: int | None) -> 
 
 # ----------------------------------------------------------------- janitor (Actions)
 def janitor(cfg: Config) -> None:
-    board = Board(cfg)
-    timeout = dt.timedelta(minutes=cfg.shared["claims"]["timeout_minutes"])
-    humans = " ".join(f"@{h}" for h in cfg.shared.get("humans", []))
+    for prod in cfg.products():
+        log(f"[{prod['name']}] janitor")
+        try:
+            janitor_product(cfg, prod)
+        except Exception as e:  # one broken product must not stop the others
+            log(f"[{prod['name']}] janitor error: {e}")
+
+
+def janitor_product(cfg: Config, prod: dict) -> None:
+    board = Board(cfg, prod)
+    timeout = dt.timedelta(minutes=prod["claims"]["timeout_minutes"])
+    humans = " ".join(f"@{h}" for h in prod.get("humans", []))
     for it in board.items():
         c = it.get("content") or {}
-        if c.get("type") != "Issue" or c.get("repository") not in cfg.shared["repos"]:
+        if c.get("type") != "Issue" or c.get("repository") != prod["repo"]:
             continue
         repo, num, stage = c["repository"], c["number"], board.stage_of(it)
         if stage == "In Progress":
@@ -923,14 +971,16 @@ def janitor(cfg: Config) -> None:
                 comment(repo, num, f"Reminder {humans}: this card is waiting for a human decision.")
 
 
-def status(cfg: Config) -> None:
-    board = Board(cfg)
-    counts: dict[str, int] = {}
-    for it in board.items():
-        s = board.stage_of(it) or "(none)"
-        counts[s] = counts.get(s, 0) + 1
-    for col in cfg.shared["board"]["columns"]:
-        print(f"{col:12} {counts.get(col, 0)}")
+def status(cfg: Config, product: str | None) -> None:
+    for prod in cfg.products(product):
+        board = Board(cfg, prod)
+        counts: dict[str, int] = {}
+        for it in board.items():
+            s = board.stage_of(it) or "(none)"
+            counts[s] = counts.get(s, 0) + 1
+        print(f"== {prod['name']}  ({prod['repo']}, board #{prod['project_number']})")
+        for col in prod["board"]["columns"]:
+            print(f"   {col:12} {counts.get(col, 0)}")
     led = Ledger(cfg)
     for eng in cfg.worker.get("engines", {}):
         ok, why = led.can_start(eng)
@@ -949,37 +999,41 @@ def main() -> None:
     g.add_argument("--loop", action="store_true")
     g.add_argument("--once", action="store_true")
     w.add_argument("--dry-run", action="store_true")
+    w.add_argument("--product", default=None, help="serve only this product (default: all)")
     r = sub.add_parser("run")
     r.add_argument("--role", required=True,
                    choices=["intake", "architect", "planner", "slicer", "verifier", "scribe"])
     r.add_argument("--engine", required=True)
-    r.add_argument("--repo", default=None)
+    r.add_argument("--product", default=None, help="required when factory.yml lists several products")
     r.add_argument("--issue", type=int, default=None)
     r.add_argument("--milestones", default="")
     r.add_argument("--dry-run", action="store_true")
     sub.add_parser("janitor")
-    sub.add_parser("status")
+    s = sub.add_parser("status")
+    s.add_argument("--product", default=None)
     a = p.parse_args()
 
     cfg = Config(a.worker_config)
     if a.cmd == "janitor":
         return janitor(cfg)
     if a.cmd == "status":
-        return status(cfg)
+        return status(cfg, a.product)
     if a.cmd == "run":
-        repo = a.repo or cfg.shared["repos"][0]
-        return Worker(cfg, a.engine, a.dry_run).run_role(a.role, repo, a.issue, a.milestones)
+        prods = cfg.products(a.product)
+        if len(prods) > 1:
+            raise SystemExit("several products in factory.yml: pass --product NAME")
+        wk = Worker(cfg, a.engine, a.dry_run, prods[0]["name"])
+        return wk.run_role(a.role, wk.repo, a.issue, a.milestones)
 
     if a.role != "integrator" and not a.engine:
         raise SystemExit("--engine is required for this role")
     if a.engine:
         cfg.engine(a.engine)  # validate
-    wk = Worker(cfg, a.engine, a.dry_run)
-    fn = getattr(wk, a.role)
+    wk = Worker(cfg, a.engine, a.dry_run, a.product)
     sh(["git", "pull", "--ff-only"], cwd=FACTORY_ROOT, check=False)  # pick up prompt changes
     while True:
         try:
-            did = fn()
+            did = wk.run(a.role)
         except Exception as e:  # keep the loop alive
             log(f"error: {e}")
             did = False

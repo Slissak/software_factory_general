@@ -3,6 +3,7 @@
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `gh: … missing required scopes [project]` | gh token lacks Projects scope | `gh auth refresh -s project` |
+| `several products in factory.yml: pass --product NAME` | `run` needs to know which product | Add `--product <name>` |
 | `project has no field 'Stage'` | Board not bootstrapped | Rerun `bootstrap-github.sh … --project-number N` |
 | Worker finds nothing to do but Ready has cards | Engine/points/risk don't match routing, or issue author not in `allowed_authors` | Check labels on the card and `routing.builder.<engine>` in `factory.yml` |
 | Two workers on the same card | Clock skew or a manual claim | Claims resolve to the earliest; the loser releases. If both ran, close the duplicate PR |

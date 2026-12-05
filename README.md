@@ -55,7 +55,7 @@ templates/   files copied into every product repo (AGENTS.md, issue/PR templates
 
 | Part | State |
 |---|---|
-| Bootstrap repo, labels, board fields | ✅ `factory/bin/bootstrap-github.sh` |
+| Bootstrap repo, labels, board (one per product) | ✅ `factory/bin/bootstrap-github.sh` |
 | Claims, handoffs, pace limits, cooldown | ✅ `factory.py work` |
 | Builder, Reviewer, Integrator, Groomer loops | ✅ `factory.py work --role …` |
 | Intake, Architect, Planner, Slicer, Verifier, Scribe | ✅ on demand: `factory.py run --role …` (humans trigger them) |
