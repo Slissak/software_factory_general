@@ -655,8 +655,17 @@ class Worker:
         m = re.search(r"(?:Closes|Fixes|Resolves)\s+#(\d+)", pr["body"] or "", re.I)
         iss = issue_view(repo, int(m.group(1))) if m else {"title": "", "body": "", "url": None}
         wt = worktree(self.cfg, repo, pr["headRefName"], True)
-        diff_path = self.cfg.work_dir / "work" / f"pr{n}.diff"
+        # Put the diff INSIDE the worktree (engines may only read their working folder),
+        # and hide it from git so it can never be committed.
+        diff_path = wt / ".factory-pr.diff"
         diff_path.write_text(sh(["gh", "pr", "diff", str(n), "-R", repo]))
+        exclude = Path(sh(["git", "rev-parse", "--git-path", "info/exclude"], cwd=wt).strip())
+        if not exclude.is_absolute():
+            exclude = wt / exclude
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        if ".factory-pr.diff" not in (exclude.read_text() if exclude.exists() else ""):
+            with exclude.open("a") as f:
+                f.write("\n.factory-pr.diff\n")
         prompt = fill(load_prompt("reviewer"), {
             "REPO": repo, "PR_NUMBER": n, "PR_BODY": pr["body"], "PR_DIFF_PATH": diff_path,
             "ISSUE_TITLE": iss["title"], "ISSUE_BODY": iss["body"], "ENGINE": self.engine})
