@@ -10,13 +10,9 @@
 base_branch: main
 
 humans:                       # GitHub logins mentioned when a decision is needed
-  - alice
-  - ben
-  - carol
+  - Slissak
 allowed_authors:              # only issues opened by these logins are picked by workers
-  - alice
-  - ben
-  - carol
+  - Slissak
 
 board:
   field: Stage                # single-select field used as board columns
@@ -66,10 +62,10 @@ high_risk_paths:
 # ---------------------------------------------------------------- products
 # One entry per product. bootstrap-github.sh prints a ready-to-paste entry.
 products:
-  - name: example                     # short id used with --product
-    repo: YOUR-OWNER/YOUR-PRODUCT     # the product's GitHub repo
-    project_owner: YOUR-OWNER         # user or org that owns the board (default: repo owner)
-    project_number: 1                 # the product's own GitHub Project (board)
+  - name: daily-highlights
+    repo: scale-to-billion/daily-highlights
+    project_owner: scale-to-billion
+    project_number: 3
 
   # - name: news-video
   #   repo: YOUR-OWNER/news-video-pipeline
