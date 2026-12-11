@@ -424,7 +424,7 @@ def push(wt: Path, branch: str, force_with_lease=False, dry=False) -> None:
 
 # ----------------------------------------------------------------- engines
 def run_engine(cfg: Config, engine: str, prompt: str, cwd: Path, read_only=False,
-               job_name="job") -> tuple[str, bool]:
+               job_name="job", role: str | None = None) -> tuple[str, bool]:
     """Run the engine headless. Returns (combined output, hit_limit)."""
     ec = cfg.engine(engine)
     env = os.environ.copy()
@@ -440,6 +440,12 @@ def run_engine(cfg: Config, engine: str, prompt: str, cwd: Path, read_only=False
         dis = Config.tools(cfg.worker.get("disallowed_tools"))
         if dis:
             cmd += ["--disallowedTools", dis]
+        if engine == "claude":
+            # Optional model pin: worker.yml role_models.<role> beats engines.claude.model.
+            # With neither set, Claude Code uses your account's default model.
+            model = (cfg.worker.get("role_models") or {}).get(role) or ec.get("model")
+            if model:
+                cmd += ["--model", str(model)]
         if engine == "local":
             env["ANTHROPIC_BASE_URL"] = ec["base_url"]
             env["ANTHROPIC_AUTH_TOKEN"] = str(ec.get("auth_token", "lmstudio"))
@@ -577,7 +583,7 @@ class Worker:
             "ISSUE_BODY": iss["body"], "BRANCH": branch, "WORKER_ID": self.cfg.worker_id,
             "ENGINE": self.engine, "HANDOFF_NOTES": handoff, "REVIEW_FEEDBACK": feedback})
         self.ledger.record(engine=self.engine, event="job", role="builder", issue=f"{repo}#{num}")
-        out, hit = run_engine(self.cfg, self.engine, prompt, wt, job_name=f"build{num}")
+        out, hit = run_engine(self.cfg, self.engine, prompt, wt, job_name=f"build{num}", role="builder")
         status, summary = result_line(out)
         commit_all(wt, f"#{num}: work in progress ({self.engine})")
         if hit:
@@ -694,7 +700,7 @@ class Worker:
             "REPO": repo, "PR_NUMBER": n, "PR_BODY": pr["body"], "PR_DIFF_PATH": diff_path,
             "ISSUE_TITLE": iss["title"], "ISSUE_BODY": iss["body"], "ENGINE": self.engine})
         self.ledger.record(engine=self.engine, event="job", role="reviewer", pr=f"{repo}#{n}")
-        out, hit = run_engine(self.cfg, self.engine, prompt, wt, read_only=True, job_name=f"review{n}")
+        out, hit = run_engine(self.cfg, self.engine, prompt, wt, read_only=True, job_name=f"review{n}", role="reviewer")
         if hit:
             self.ledger.record(engine=self.engine, event="limit")
         review = block(out, "REVIEW")
@@ -771,7 +777,7 @@ class Worker:
             return
         wt = worktree(self.cfg, repo, branch, True)
         prompt = fill(load_prompt("integrator"), {"BRANCH": branch})
-        out, _ = run_engine(self.cfg, engine, prompt, wt, job_name=f"rebase{pr['number']}")
+        out, _ = run_engine(self.cfg, engine, prompt, wt, job_name=f"rebase{pr['number']}", role="builder")
         status, summary = result_line(out)
         if status == "ok":
             push(wt, branch, force_with_lease=True, dry=self.dry)
@@ -816,7 +822,7 @@ class Worker:
         prompt = fill(load_prompt("groomer"), {"ISSUE_NUMBER": num, "ISSUE_TITLE": iss["title"],
                                                "ISSUE_BODY": iss["body"]})
         self.ledger.record(engine=self.engine, event="job", role="groomer", issue=f"{repo}#{num}")
-        out, _ = run_engine(self.cfg, self.engine, prompt, wt, read_only=True, job_name=f"groom{num}")
+        out, _ = run_engine(self.cfg, self.engine, prompt, wt, read_only=True, job_name=f"groom{num}", role="groomer")
         raw = block(out, "GROOM JSON")
         try:
             g = json.loads(raw) if raw else None
@@ -878,7 +884,7 @@ class Worker:
             raise SystemExit(f"budget: {why}")
         self.ledger.record(engine=self.engine, event="job", role=role, issue=f"{repo}#{iss['number']}")
         out, hit = run_engine(self.cfg, self.engine, prompt, wt,
-                              read_only=role in ("slicer", "verifier"), job_name=role)
+                              read_only=role in ("slicer", "verifier"), job_name=role, role=role)
         if hit:
             self.ledger.record(engine=self.engine, event="limit")
         status, summary = result_line(out)

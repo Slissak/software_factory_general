@@ -19,12 +19,16 @@ engines:
 
   claude:
     command: claude                     # Claude Code CLI, logged in with your subscription
+    # model: claude-fable-5-2           # optional: pin one model for every role (default: your account's default)
     max_turns_per_job: 40
     pace: {max_jobs_per_window: 6, window_hours: 5, max_jobs_per_week: 60, cooldown_minutes_on_limit: 60}
 
   codex:
     command: codex                      # Codex CLI, logged in with your ChatGPT plan
     pace: {max_jobs_per_window: 4, window_hours: 5, max_jobs_per_week: 30, cooldown_minutes_on_limit: 90}
+
+# Optional: stronger model for the few high-judgement roles; others use the default.
+# role_models: {architect: claude-fable-5-2, planner: claude-fable-5-2, reviewer: claude-opus-5-5}
 
 # Tools Claude Code may use without asking (headless). Add your repo's own commands.
 allowed_tools: >-
