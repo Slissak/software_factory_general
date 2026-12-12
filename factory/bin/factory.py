@@ -868,7 +868,20 @@ class Worker:
             open_issues = "\n".join(f"#{i['number']} {i['title']}" for i in lst)
         decision = latest_marked_comment(iss.get("comments", []), "decision:")
         adr_dir = wt / "docs" / "adr"
-        adr_num = f"{len(list(adr_dir.glob('*.md'))) + 1:04d}" if adr_dir.exists() else "0001"
+        # ADR numbers: highest on main + 1, plus ADR PRs still open from other decision issues,
+        # so several decisions recorded before the first PR is merged never share a number.
+        nums = [int(m.group(1)) for f in (adr_dir.glob("*.md") if adr_dir.exists() else [])
+                if (m := re.match(r"(\d+)-", f.name))]
+        pending = 0
+        if role == "architect":
+            try:
+                lst = gh_json(["pr", "list", "-R", repo, "--state", "open", "-L", "100",
+                               "--json", "headRefName"])
+                pending = sum(1 for p in lst if re.match(r"f/\d+-architect$", p["headRefName"])
+                              and p["headRefName"] != branch)
+            except Exception as e:  # numbering is best effort; humans can renumber in review
+                log(f"could not count open ADR PRs: {e}")
+        adr_num = f"{(max(nums) if nums else 0) + 1 + pending:04d}"
         merged = ""
         if role == "scribe":
             lst = gh_json(["pr", "list", "-R", repo, "--state", "merged", "-L", "30",
