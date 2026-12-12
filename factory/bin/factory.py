@@ -10,6 +10,7 @@ Usage:
   factory.py run  --role intake|architect|planner|verifier|scribe --engine claude --issue 12
   factory.py janitor                      # meant for GitHub Actions (hourly)
   factory.py status                       # show board counts and this worker's budget
+  factory.py move --issue 34 --stage Blocked [--remove-label needs-human] [--comment TEXT]   # human helper
 
 Requires: python3 (3.9+), PyYAML, git, gh (logged in), and the engine CLIs you use.
 State lives in GitHub. Local files: ~/.factory/{worker.yml,ledger.jsonl,logs/,repos/,work/}.
@@ -1063,6 +1064,12 @@ def main() -> None:
     sub.add_parser("janitor")
     s = sub.add_parser("status")
     s.add_argument("--product", default=None)
+    m = sub.add_parser("move", help="human helper: move a card, drop a label, add a comment")
+    m.add_argument("--product", default=None)
+    m.add_argument("--issue", type=int, required=True)
+    m.add_argument("--stage", default=None, help="board column, e.g. Blocked")
+    m.add_argument("--remove-label", action="append", default=[])
+    m.add_argument("--comment", default=None)
     a = p.parse_args()
 
     cfg = Config(a.worker_config)
@@ -1070,6 +1077,19 @@ def main() -> None:
         return janitor(cfg)
     if a.cmd == "status":
         return status(cfg, a.product)
+    if a.cmd == "move":
+        prods = cfg.products(a.product)
+        if len(prods) > 1:
+            raise SystemExit("several products in factory.yml: pass --product NAME")
+        prod = prods[0]
+        url = f"https://github.com/{prod['repo']}/issues/{a.issue}"
+        if a.comment:
+            comment(prod["repo"], a.issue, a.comment)
+        if a.remove_label:
+            edit_labels(prod["repo"], a.issue, remove=a.remove_label)
+        if a.stage:
+            Board(cfg, prod).move(url, a.stage)
+        return
     if a.cmd == "run":
         prods = cfg.products(a.product)
         if len(prods) > 1:
