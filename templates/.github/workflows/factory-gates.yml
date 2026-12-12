@@ -32,9 +32,9 @@ jobs:
           fi
       - name: Size limit
         run: |
-          read add del < <(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json additions,deletions -q '"\(.additions) \(.deletions)"')
-          total=$((add + del))
-          echo "changed lines: $total (limit $MAX_LINES)"
+          # Generated lockfiles are not reviewed line by line, so they do not count.
+          total="$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json files -q '[.files[] | select(.path | test("(^|/)(uv\\.lock|poetry\\.lock|package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|Cargo\\.lock)$") | not) | .additions + .deletions] | add // 0')"
+          echo "changed lines (lockfiles excluded): $total (limit $MAX_LINES)"
           if [ "$total" -gt "$MAX_LINES" ]; then
             echo "::error::PR changes $total lines; split it (limit $MAX_LINES)"; exit 1
           fi
