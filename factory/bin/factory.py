@@ -96,7 +96,11 @@ def load_prompt(role: str) -> str:
     m = re.search(r"## Prompt.*?```[a-z]*\n(.*?)```", text, re.S)
     if not m:
         raise SystemExit(f"agents/{role}.md has no ## Prompt code block")
-    return m.group(1)
+    # The worker runs in the product repo, where agents/*.md does not exist, so send the
+    # role's guide (Mission, Rules, exact output format) with the prompt.
+    guide = text[:text.index("## Prompt")].strip()
+    return (f"{m.group(1)}\n\nRole guide: this is agents/{role}.md. Follow its Rules and "
+            f"its output format exactly.\n<<<\n{guide}\n>>>\n")
 
 
 def fill(template: str, values: dict) -> str:
@@ -454,6 +458,10 @@ def run_engine(cfg: Config, engine: str, prompt: str, cwd: Path, read_only=False
             for var in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
                         "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
                 env[var] = ec["model"]
+            # Claude Code doesn't know local model ids and assumes a 1M window; tell it the
+            # context length the model was loaded with so auto-compact fires in time.
+            if ec.get("context_tokens"):
+                env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(ec["context_tokens"])
             cmd += ["--model", ec["model"]]
     elif engine == "codex":
         cmd = [ec.get("command", "codex"), "exec",
