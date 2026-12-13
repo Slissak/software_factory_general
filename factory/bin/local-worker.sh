@@ -6,7 +6,7 @@
 # server and re-loads the model), hung jobs (watchdog kills a job after JOB_MAX_MIN).
 # Pause: touch ~/.factory/PAUSE_LOCAL (e.g. during M1 trial runs); the model is unloaded.
 set -u
-export PATH="$HOME/.local/bin:$HOME/.lmstudio/bin:/opt/homebrew/bin:/Library/Frameworks/Python.framework/Versions/3.14/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH="/Library/Frameworks/Python.framework/Versions/3.14/bin:$HOME/.local/bin:$HOME/.lmstudio/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 FACTORY="$HOME/factory"
 CFG="$HOME/.factory/worker.yml"

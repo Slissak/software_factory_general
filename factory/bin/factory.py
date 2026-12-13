@@ -96,7 +96,11 @@ def load_prompt(role: str) -> str:
     m = re.search(r"## Prompt.*?```[a-z]*\n(.*?)```", text, re.S)
     if not m:
         raise SystemExit(f"agents/{role}.md has no ## Prompt code block")
-    return m.group(1)
+    # The worker runs in the product repo, where agents/*.md does not exist, so send the
+    # role's guide (Mission, Rules, exact output format) with the prompt.
+    guide = text[:text.index("## Prompt")].strip()
+    return (f"{m.group(1)}\n\nRole guide: this is agents/{role}.md. Follow its Rules and "
+            f"its output format exactly.\n<<<\n{guide}\n>>>\n")
 
 
 def fill(template: str, values: dict) -> str:
