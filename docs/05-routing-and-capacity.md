@@ -40,14 +40,14 @@ A builder worker only claims an issue when **both** checks pass:
 1. **The label allows its engine:** the label is its own engine or `engine:any`.
 2. **The routing rule allows the size and risk** (`routing.builder` in `factory.yml`):
    ```yaml
-   local:  {max_points: 3, risks: [low]}               # free, weaker: small + safe only
+   local:  {max_points: 3, risks: [low, medium]}       # free, weaker: small, never high risk
    claude: {max_points: 5, risks: [low, medium, high]} # strong, limited: anything
    codex:  {max_points: 5, risks: [low, medium]}
    ```
 
 So a 2-point low-risk `engine:any` task can go to whoever is free, and the always-on local model usually wins it. A 5-point medium-risk task can never go to the local model, even if it's labelled `engine:any`. Reviews follow `routing.reviewer` the same way, and **never** go to the engine that built the PR.
 
-Rules of thumb the Slicer follows: `engine:local` for well-specified 1–3 point low-risk work; `engine:claude`/`engine:codex` for 5 points, medium/high risk, tricky algorithms or design-heavy code; `engine:any` when either could do it.
+Rules of thumb the Slicer follows: `engine:local` for well-specified 1–3 point low- or medium-risk work; `engine:claude`/`engine:codex` for 5 points, high risk, tricky algorithms or design-heavy code; `engine:any` when either could do it.
 
 Each product can override these rules in its `products:` entry (e.g. trust the local model with less on a product with a tricky codebase). Humans can relabel any card at any time to steer it.
 
