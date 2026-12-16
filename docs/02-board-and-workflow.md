@@ -32,7 +32,7 @@ Points measure size *and* uncertainty, not hours.
 |---|---|---|---|
 | 1 | Trivial, obvious change | < 50 lines, 1–2 files | Local |
 | 2 | Small, clear | < 150 lines | Local |
-| 3 | Moderate, some judgement | < 300 lines | Local (low risk) or subscription |
+| 3 | Moderate, some judgement | < 300 lines | Local (low/medium risk) or subscription |
 | 5 | Significant, several files | < 400 lines | Subscription |
 | 8 | Too big | – | **Split it** |
 

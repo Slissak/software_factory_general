@@ -1,6 +1,6 @@
 # How-to 05 · Local-model worker (LM Studio)
 
-The local model is the factory's cheapest worker: it can run all day. It's weaker than the subscription models, so it gets small, low-risk, well-specified tasks — and escalates the ones it can't finish.
+The local model is the factory's cheapest worker: it can run all day. It's weaker than the subscription models, so it gets small (≤ 3 points), low- or medium-risk, well-specified tasks — and escalates the ones it can't finish.
 
 ## 1. LM Studio
 1. Install **LM Studio 0.4.1 or newer** on the machine that will run the model (e.g. the Mac Studio). From 0.4.1 LM Studio serves an **Anthropic-compatible** `/v1/messages` endpoint, so Claude Code can talk to it directly — no proxy needed. It also serves OpenAI-compatible endpoints.

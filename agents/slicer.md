@@ -35,7 +35,7 @@ A JSON array printed between `=== ISSUES JSON ===` and `=== END ===`. The worker
 - ≤ 5 acceptance criteria per issue, each testable.
 - Vertical slices; walking skeleton first.
 - Same file in two issues → order them with `blocked_by`.
-- Engine: `local` for 1–2 pts low risk and most 3 pts low risk; `claude`/`codex` for 5 pts, medium/high risk, or tricky algorithms; `any` when unsure.
+- Engine: `local` for well-specified 1–3 pts low or medium risk; `claude`/`codex` for 5 pts, high risk, or tricky algorithms; `any` when unsure.
 - High risk if it touches: architecture, public API, schema/migration, auth, secrets, money, data deletion, CI/CD.
 
 ## Exit

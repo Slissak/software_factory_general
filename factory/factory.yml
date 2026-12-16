@@ -26,11 +26,11 @@ claims:
 # Which model may take which work. "local" = free but weaker; "claude"/"codex" = strong but limited.
 routing:
   builder:                    # which issues each engine may build (by points and risk)
-    local:  {max_points: 3, risks: [low]}
+    local:  {max_points: 3, risks: [low, medium]}   # medium added 2026-12-16; escalation to claude still applies
     claude: {max_points: 5, risks: [low, medium, high]}
     codex:  {max_points: 5, risks: [low, medium]}
   reviewer:                   # which PR risks each engine may review (never its own engine's PRs)
-    local:  {risks: [low, medium]}   # widened 2026-12-13; local builds stay low until it proves itself
+    local:  {risks: [low, medium]}   # widened 2026-12-13
     claude: {risks: [low, medium, high]}
     codex:  {risks: [low, medium]}
   escalate_local_after_failures: 2   # local fails this many times → relabel to escalate_to
