@@ -64,7 +64,7 @@ templates/   files copied into every product repo (AGENTS.md, issue/PR templates
 | Weekly metrics report, daily worker summaries | ⏳ described in docs; first tasks to build *with* the factory |
 | Auto-triggering planning roles from labels | ⏳ manual `run` for now — keeps humans in the loop at the start |
 
-The script has been syntax- and unit-checked but not yet run against a live GitHub org. Do your first run with `--once --dry-run`, then `--once`, on a throwaway repo (see [howto 02](howto/02-worker-machine-setup.md#5-dry-run)).
+The script has been syntax- and unit-checked but not yet run against a live GitHub org. Its worktree, locking and push checks have tests that use local git repos: `python3 -m unittest discover -s factory/tests`. Do your first run with `--once --dry-run`, then `--once`, on a throwaway repo (see [howto 02](howto/02-worker-machine-setup.md#5-dry-run)).
 
 ## Ground rules
 
