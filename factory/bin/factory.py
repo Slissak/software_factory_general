@@ -1150,6 +1150,8 @@ def create_issues(w: Worker, repo: str, specs: list[dict], epic: int | None) -> 
                   f"engine:{s.get('engine', 'any')}"]
         if s.get("area"):
             labels.append(f"area:{s['area']}")
+        if s.get("tests") == "none":  # behaviour-neutral: test-integrity skips "adds tests"
+            labels.append("no-new-tests")
         if w.dry:
             log(f"would create: {s.get('title')} {labels}")
             continue

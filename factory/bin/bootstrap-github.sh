@@ -74,6 +74,8 @@ label "verdict:changes" "d93f0b" "Reviewer requested changes"
 label "priority:now" "b60205" "Do this first"
 label "replan" "c5def5" "Planner should revise the plan"
 label "verify" "c5def5" "Verifier should check the milestone"
+label "no-new-tests" "c5def5" "Behaviour-neutral change: CI does not require new tests"
+label "tests-change-ok" "b60205" "A human allows changing existing tests (makes the PR risk:high)"
 
 echo "== project"
 if [[ -z "$PROJECT_NUMBER" ]]; then

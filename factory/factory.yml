@@ -52,6 +52,7 @@ limit_error_patterns:
 # Paths whose change makes a PR high risk automatically (checked by factory-gates).
 high_risk_paths:
   - ".github/workflows/"
+  - ".github/scripts/"
   - "AGENTS.md"
   - "infra/"
   - "migrations/"

@@ -19,6 +19,10 @@
 | "cooling down after usage limit" | Subscription limit hit | Wait; lower `max_jobs_per_window` so it happens less |
 | Reviewer approves its own engine's work | PR body missing `Built-by:` line | Builder PRs always add it; for human PRs add it manually |
 | `gh pr review --approve` fails | You can't approve your own PR | The script falls back to a comment + verdict label automatically |
+| `tests on main are append-only` | The PR changed, deleted, renamed or skipped an existing test | Add new tests instead. If the old test is really wrong, a human adds `tests-change-ok` (the PR becomes `risk:high`) |
+| `adds or extends no tests` | Code changed without tests | Add tests; for a behaviour-neutral change, label the issue `no-new-tests` |
+| `tests pass with its code change reverted` | The new tests don't exercise the change | Rework: tests must call the new code and fail without it |
+| `no 'test' target` | Code PR in a repo without `make test` | Add the test target in the same PR (the walking skeleton should) |
 | PR blocked by size gate | Task too big | Close PR, mark issue `needs-split`, move to Backlog |
 | Merges never happen | Integrator not running, checks pending, or `risk:high` without `human-approved` | Run `work --role integrator --once` and read its log lines |
 | Janitor workflow fails | `FACTORY_GH_TOKEN` missing/expired | Recreate the token (howto 01, step 6) |

@@ -28,6 +28,7 @@ FINDINGS:
 ## Rules
 - Check every acceptance criterion explicitly.
 - Run tests if you can; say if you couldn't.
+- Check each criterion has a test that would fail if the behaviour broke. Flag tests that assert nothing meaningful, mock away the code under test, or hard-code the expected output into the code.
 - Look for: missing tests, error handling, secrets, injection, unsafe shell/file use, unneeded dependencies, scope creep, dead code.
 - Never edit the PR's code.
 - `changes` must list concrete, numbered blockers. No blockers → `approved`.
