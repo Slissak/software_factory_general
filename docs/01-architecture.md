@@ -112,6 +112,16 @@ There is no lock server. A claim is:
 
 After posting, the worker re-reads the comments. The **earliest claim comment since the last `factory-release`** wins; a loser deletes nothing, just posts `factory-release` for its own nonce and moves on. Claims expire after `claims.timeout_minutes` (default 120) (keep this above the engines' `timeout_minutes`, so a live job is never released). The claim parser also accepts `factory-heartbeat` comments, for long jobs, if you add them later.
 
+### On one machine: worktrees and branch locks
+
+Claims coordinate machines through GitHub. Several worker processes on **one** machine (e.g. a local builder, a Claude reviewer and the integrator) also share one clone per repo, so `factory.py` guards the checkout itself:
+
+- **One worktree folder per job** (`~/.factory/work/<repo>__<branch>__<random>`), removed when the job ends. A new job never reuses or deletes another job's folder.
+- **A lock per branch for the whole job** (`~/.factory/locks/`). A second job that wants the same branch is refused (`BranchBusy`) instead of resetting the first one's checkout. The engine process inherits the lock, so even if the worker script is killed while the engine keeps running, the branch stays locked until the engine exits.
+- **Checks before every push.** HEAD must still be the job's branch, must still contain the commit the job started from (except for the integrator's rebase), and the remote branch must still be where it was when the job started (an explicit `--force-with-lease`). Anything else is refused and reported on the card instead of pushed.
+- **Nothing is lost on clean-up.** Before a worktree is deleted, any work in it that origin doesn't have (commits or uncommitted files) is kept under `refs/factory/saved/<branch>/…` in the shared clone. Worktrees left behind by a crashed job are saved the same way and cleared by the next job on that branch.
+- **Engines run in their own process group.** A timeout, or SIGTERM to the worker (the local-worker watchdog sends one), stops the engine and every tool it started, then releases the claim.
+
 ## Where things are written
 
 | Artifact | Location |

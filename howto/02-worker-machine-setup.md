@@ -40,6 +40,8 @@ python3 factory/bin/factory.py work --role builder --engine local --once --dry-r
 | `~/.factory/ledger.jsonl` | jobs and limit events per engine (for pace limits) |
 | `~/.factory/logs/` | full engine output per job — delete older than 30 days |
 | `~/.factory/repos/` | one clone per product repo |
-| `~/.factory/work/` | one git worktree per job |
+| `~/.factory/work/` | one git worktree per running job, removed when the job ends |
+| `~/.factory/locks/` | one lock file per branch, held while a job works on it (empty files; safe to leave) |
+| `refs/factory/saved/…` in `~/.factory/repos/<repo>` | unpushed work kept from removed worktrees — `git for-each-ref refs/factory/saved/` to list, `git update-ref -d <ref>` to drop |
 
 Clean-up (weekly cron): `find ~/.factory/logs -mtime +30 -delete`.

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import fcntl
 import datetime as dt
 import json
@@ -26,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -359,6 +361,41 @@ class Ledger:
 
 
 # ----------------------------------------------------------------- git worktrees
+# Several worker processes can run on one machine and share one clone per repo.
+# Each job gets its own worktree folder and holds a lock on its branch for the whole
+# job, not just while the worktree is made. The engine process inherits that lock, so
+# if this script dies and the engine keeps running, no other job on this machine can
+# take the branch (and delete the folder under it) until the engine has exited too.
+
+class BranchBusy(RuntimeError):
+    """Another job on this machine is still working on this branch."""
+
+
+class Terminated(RuntimeError):
+    """The worker got SIGTERM or SIGHUP, e.g. from the local-worker watchdog."""
+
+
+@dataclasses.dataclass
+class Job:
+    repo: str
+    branch: str
+    path: Path
+    base: Path           # the shared clone
+    start: str           # commit the worktree started at
+    remote_start: str    # origin/<branch> when the job started; "" = no remote branch
+    lock_fd: int
+
+
+_JOBS: dict[Path, Job] = {}
+
+
+def job_for(wt: Path) -> Job:
+    job = _JOBS.get(Path(wt).resolve())
+    if not job:
+        raise RuntimeError(f"{wt} is not the worktree of a running job")
+    return job
+
+
 @contextlib.contextmanager
 def repo_lock(cfg: Config, repo: str):
     """Serialize git operations on the shared clone between worker processes on this machine."""
@@ -379,22 +416,88 @@ def repo_clone(cfg: Config, repo: str) -> Path:
     return path
 
 
-def worktree(cfg: Config, repo: str, branch: str, from_existing: bool) -> Path:
-    with repo_lock(cfg, repo):
-        return _worktree(cfg, repo, branch, from_existing)
+def rev(cwd: Path, ref: str) -> str:
+    return sh(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=cwd).strip()
 
 
-def _worktree(cfg: Config, repo: str, branch: str, from_existing: bool) -> Path:
-    base = repo_clone(cfg, repo)
-    wt = cfg.work_dir / "work" / f"{repo.replace('/', '__')}__{branch.replace('/', '_')}"
-    if wt.exists():
-        sh(["git", "worktree", "remove", "--force", str(wt)], cwd=base, check=False)
-        shutil.rmtree(wt, ignore_errors=True)
+def is_ancestor(cwd: Path, a: str, b: str) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=cwd,
+                          capture_output=True).returncode == 0
+
+
+@contextlib.contextmanager
+def job_worktree(cfg: Config, repo: str, branch: str, from_existing: bool):
+    """A fresh worktree for one job, on `branch`, removed when the job ends.
+
+    Raises BranchBusy if another job on this machine holds the branch."""
+    locks = cfg.work_dir / "locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    key = f"{repo.replace('/', '__')}__{branch.replace('/', '_')}"
+    fd = os.open(locks / f"{key}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BranchBusy(f"branch {branch} of {repo} is in use by another job on this machine") from None
+        base_branch = cfg.shared.get("base_branch", "main")
+        with repo_lock(cfg, repo):
+            base = repo_clone(cfg, repo)
+            _clear_stale_worktrees(base, branch, base_branch)
+            remote_start = rev(base, f"refs/remotes/origin/{branch}") if from_existing else ""
+            start = f"origin/{branch}" if from_existing else f"origin/{base_branch}"
+            wt = cfg.work_dir / "work" / f"{key}__{secrets.token_hex(3)}"
+            sh(["git", "worktree", "add", "-B", branch, str(wt), start], cwd=base)
+        wt = wt.resolve()
+        _JOBS[wt] = Job(repo, branch, wt, base, rev(wt, "HEAD"), remote_start, fd)
+        try:
+            yield wt
+        finally:
+            _JOBS.pop(wt, None)
+            with repo_lock(cfg, repo):
+                _remove_worktree(base, wt, branch, base_branch)
+    finally:
+        os.close(fd)  # releases the branch lock, unless an engine still holds it
+
+
+def _save_unpushed(base: Path, wt: Path, branch: str, base_branch: str) -> bool:
+    """Keep work that is in `wt` but not on origin under refs/factory/saved/. False if that failed."""
+    try:
+        if sh(["git", "status", "--porcelain"], cwd=wt).strip():
+            sh(["git", "add", "-A"], cwd=wt)
+            sh(["git", "commit", "-q", "--no-verify", "-m", "factory: uncommitted work saved before cleanup"], cwd=wt)
+        head = rev(wt, "HEAD")
+        for known in (f"refs/remotes/origin/{branch}", f"refs/remotes/origin/{base_branch}"):
+            if sh(["git", "rev-parse", "--verify", "-q", known], cwd=base, check=False).strip() \
+                    and is_ancestor(base, head, known):
+                return True  # nothing that origin doesn't have
+        ref = f"refs/factory/saved/{branch}/{iso(now()).replace(':', '')}-{head[:8]}"
+        sh(["git", "update-ref", ref, head], cwd=base)
+        log(f"kept unpushed work of {branch} at {ref}")
+        return True
+    except Exception as e:
+        log(f"could not save the work in {wt}, leaving it in place: {e}")
+        return False
+
+
+def _remove_worktree(base: Path, wt: Path, branch: str, base_branch: str) -> None:
+    if wt.exists() and not _save_unpushed(base, wt, branch, base_branch):
+        return
+    sh(["git", "worktree", "remove", "--force", str(wt)], cwd=base, check=False)
+    shutil.rmtree(wt, ignore_errors=True)
     sh(["git", "worktree", "prune"], cwd=base, check=False)
-    base_branch = cfg.shared.get("base_branch", "main")
-    start = f"origin/{branch}" if from_existing else f"origin/{base_branch}"
-    sh(["git", "worktree", "add", "-B", branch, str(wt), start], cwd=base)
-    return wt
+
+
+def _clear_stale_worktrees(base: Path, branch: str, base_branch: str) -> None:
+    """Remove worktrees left on `branch` by jobs that died. Only call with the branch lock held:
+    then no live job, and no engine of a dead one, can be using them."""
+    sh(["git", "worktree", "prune"], cwd=base, check=False)
+    path = None
+    for line in sh(["git", "worktree", "list", "--porcelain"], cwd=base).splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):])
+        elif line == f"branch refs/heads/{branch}" and path and path.resolve() != base.resolve():
+            log(f"removing stale worktree {path}")
+            _remove_worktree(base, path, branch, base_branch)
 
 
 def remote_branch_exists(cfg: Config, repo: str, branch: str) -> bool:
@@ -414,20 +517,70 @@ def has_new_commits(cfg: Config, wt: Path) -> bool:
     return bool(sh(["git", "log", f"origin/{base_branch}..HEAD", "--oneline"], cwd=wt).strip())
 
 
-def push(wt: Path, branch: str, force_with_lease=False, dry=False) -> None:
-    base_branch_guard = {"main", "master"}
-    if branch in base_branch_guard:
+def push(wt: Path, branch: str, allow_rewrite=False, dry=False) -> None:
+    """Push the job's branch, after checking the worktree is still what the job started.
+
+    - HEAD must still be `branch` (an agent or a second job may have switched it).
+    - HEAD must still contain the job's start commit, unless allow_rewrite (a rebase).
+    - The remote branch must still be where it was when the job started (explicit lease),
+      so a push never overwrites work another machine pushed meanwhile."""
+    if branch in {"main", "master"}:
         raise SystemExit("refusing to push to the base branch")
+    job = job_for(wt)
+    if branch != job.branch:
+        raise RuntimeError(f"refusing to push: job is on {job.branch}, asked to push {branch}")
+    head = sh(["git", "symbolic-ref", "-q", "--short", "HEAD"], cwd=wt, check=False).strip()
+    if head != branch:
+        raise RuntimeError(f"refusing to push: worktree is on '{head or 'a detached HEAD'}', expected '{branch}'")
+    if not allow_rewrite and not is_ancestor(wt, job.start, "HEAD"):
+        raise RuntimeError(f"refusing to push {branch}: HEAD no longer contains the commit "
+                           f"this job started from ({job.start[:8]})")
     if dry:
         log(f"push {branch}")
         return
-    cmd = ["git", "push", "-u", "origin", branch]
-    if force_with_lease:
-        cmd.insert(2, "--force-with-lease")
-    sh(cmd, cwd=wt)
+    sh(["git", "push", "-u", f"--force-with-lease=refs/heads/{branch}:{job.remote_start}",
+        "origin", f"refs/heads/{branch}:refs/heads/{branch}"], cwd=wt)
 
 
 # ----------------------------------------------------------------- engines
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Stop a process and everything it started (it leads its own process group)."""
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run_process_group(cmd: list[str], cwd: Path, env: dict, timeout_s: int) -> tuple[str, int, bool]:
+    """Run an engine in its own process group, so a timeout or a stopped worker ends the
+    engine and every tool it started, not just the top process. The engine inherits the
+    job's branch lock: while any of it is still alive, no other job can take the branch.
+    Returns (stdout + stderr, exit code, timed_out)."""
+    job = _JOBS.get(Path(cwd).resolve())
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            pass_fds=(job.lock_fd,) if job else ())
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+        return (out or "") + "\n" + (err or ""), proc.returncode, False
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        try:
+            out, err = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:  # a tool that left the group still holds the pipes
+            out, err = "", ""
+        return (out or "") + "\n" + (err or ""), 124, True
+    except BaseException:  # Terminated, KeyboardInterrupt, ...: never leave the engine running
+        _kill_group(proc)
+        raise
+
+
 def run_engine(cfg: Config, engine: str, prompt: str, cwd: Path, read_only=False,
                job_name="job", role: str | None = None) -> tuple[str, bool]:
     """Run the engine headless. Returns (combined output, hit_limit)."""
@@ -470,13 +623,9 @@ def run_engine(cfg: Config, engine: str, prompt: str, cwd: Path, read_only=False
     else:
         raise SystemExit(f"no adapter for engine '{engine}' — add one in run_engine()")
     log(f"engine {engine} start ({job_name}); log: {logf}")
-    try:
-        res = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True,
-                             timeout=int(ec.get("timeout_minutes", 90)) * 60)
-        out, code = (res.stdout or "") + "\n" + (res.stderr or ""), res.returncode
-    except subprocess.TimeoutExpired as e:  # treated as a failed job; partial commits get pushed
-        part = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-        out, code = part + "\nFACTORY-RESULT: failed engine timed out", 124
+    out, code, timed_out = run_process_group(cmd, cwd, env, int(ec.get("timeout_minutes", 90)) * 60)
+    if timed_out:  # treated as a failed job; partial commits get pushed
+        out += "\nFACTORY-RESULT: failed engine timed out"
     logf.write_text(out)
     pats = cfg.shared.get("limit_error_patterns", [])
     hit = code != 0 and any(p.lower() in out.lower() for p in pats)
@@ -526,6 +675,7 @@ class Worker:
     def __init__(self, cfg: Config, engine: str | None, dry: bool, product: str | None = None):
         self.cfg, self.engine, self.dry = cfg, engine, dry
         self.ledger = Ledger(cfg)
+        self.jobs: contextlib.ExitStack | None = None  # worktrees of the current pass
         self.boards = [Board(cfg, p) for p in cfg.products(product)]
         self.use(self.boards[0])
 
@@ -539,9 +689,25 @@ class Worker:
         for b in self.boards:
             self.use(b)
             log(f"[{self.prod['name']}] {role}")
-            if getattr(self, role)():
+            with self.job_scope():
+                did = getattr(self, role)()
+            if did:
                 return True
         return False
+
+    @contextlib.contextmanager
+    def job_scope(self):
+        """Worktrees made inside this scope are removed (and their branch locks freed) at its end."""
+        try:
+            with contextlib.ExitStack() as self.jobs:
+                yield
+        finally:
+            self.jobs = None
+
+    def worktree(self, repo: str, branch: str, from_existing: bool) -> Path:
+        if self.jobs is None:
+            raise RuntimeError("worktree requested outside a job scope")
+        return self.jobs.enter_context(job_worktree(self.cfg, repo, branch, from_existing))
 
     # ---------- builder
     def builder(self) -> bool:
@@ -568,9 +734,17 @@ class Worker:
                 self._build(repo, iss, labels, nonce)
             except Exception as e:  # never leave a claim dangling
                 log(f"error: {e}")
-                comment(repo, num, f"factory-error: {self.cfg.worker_id} script error (not counted as a model failure): {e}", dry=self.dry)
+                if isinstance(e, BranchBusy):
+                    why = f"{self.cfg.worker_id}: another job on this machine is still on this branch; released"
+                elif isinstance(e, Terminated):
+                    why = f"{self.cfg.worker_id}: worker stopped mid-job ({e}); released"
+                else:
+                    why = f"{self.cfg.worker_id} script error (not counted as a model failure): {e}"
+                comment(repo, num, f"factory-error: {why}", dry=self.dry)
                 self.board.move(iss["url"], "Ready", self.dry)
                 release(self.cfg, repo, num, nonce, "error", dry=self.dry)
+                if isinstance(e, Terminated):
+                    raise
             return True
         return False
 
@@ -578,7 +752,7 @@ class Worker:
         num = iss["number"]
         branch = f"f/{num}-{slug(iss['title'])}"
         existing = remote_branch_exists(self.cfg, repo, branch)
-        wt = worktree(self.cfg, repo, branch, existing)
+        wt = self.worktree(repo, branch, existing)
         handoff = latest_marked_comment(iss["comments"], "factory-handoff:")
         feedback = ""
         pr = self._pr_for_branch(repo, branch)
@@ -599,7 +773,7 @@ class Worker:
             self.ledger.record(engine=self.engine, event="limit")
             status = "handoff"
         if status == "ok" and has_new_commits(self.cfg, wt):
-            push(wt, branch, force_with_lease=existing, dry=self.dry)
+            push(wt, branch, dry=self.dry)
             body = block(out, "PR BODY") or summary
             body = f"{body}\n\nCloses #{num}\n\nBuilt-by: {self.engine}\nWorker: {self.cfg.worker_id}\n"
             if pr:
@@ -624,7 +798,7 @@ class Worker:
             release(self.cfg, repo, num, nonce, "blocked", dry=self.dry)
         elif status == "handoff":
             if has_new_commits(self.cfg, wt):
-                push(wt, branch, force_with_lease=existing, dry=self.dry)
+                push(wt, branch, dry=self.dry)
             notes = block(out, "HANDOFF") or ("Usage limit reached; branch pushed as-is." if hit else summary)
             comment(repo, num, f"factory-handoff: {self.engine} on {self.cfg.worker_id}\n"
                                f"Branch: `{branch}`\n\n{notes}", dry=self.dry)
@@ -634,7 +808,7 @@ class Worker:
             if status == "ok":
                 summary = "engine reported ok but produced no commits"
             if has_new_commits(self.cfg, wt):  # e.g. turn limit hit mid-task: keep the work
-                push(wt, branch, force_with_lease=existing, dry=self.dry)
+                push(wt, branch, dry=self.dry)
                 comment(repo, num, f"factory-handoff: {self.engine} on {self.cfg.worker_id} stopped early "
                                    f"({summary}). Partial work is on branch `{branch}`.", dry=self.dry)
             fails = sum(1 for c in iss["comments"] if c["body"].startswith(f"factory-failed: {self.engine}")) + 1
@@ -693,7 +867,11 @@ class Worker:
         n = pr["number"]
         m = re.search(r"(?:Closes|Fixes|Resolves)\s+#(\d+)", pr["body"] or "", re.I)
         iss = issue_view(repo, int(m.group(1))) if m else {"title": "", "body": "", "url": None}
-        wt = worktree(self.cfg, repo, pr["headRefName"], True)
+        try:
+            wt = self.worktree(repo, pr["headRefName"], True)
+        except BranchBusy as e:
+            log(f"{e}; leaving PR #{n} for later")
+            return
         # Put the diff INSIDE the worktree (engines may only read their working folder),
         # and hide it from git so it can never be committed.
         diff_path = wt / ".factory-pr.diff"
@@ -784,12 +962,16 @@ class Worker:
         if not engine:
             comment(repo, pr["number"], "Merge conflict; needs a builder to rebase.", kind="pr", dry=self.dry)
             return
-        wt = worktree(self.cfg, repo, branch, True)
+        try:
+            wt = self.worktree(repo, branch, True)
+        except BranchBusy as e:
+            log(f"{e}; trying PR #{pr['number']} again next pass")
+            return
         prompt = fill(load_prompt("integrator"), {"BRANCH": branch})
         out, _ = run_engine(self.cfg, engine, prompt, wt, job_name=f"rebase{pr['number']}", role="builder")
         status, summary = result_line(out)
         if status == "ok":
-            push(wt, branch, force_with_lease=True, dry=self.dry)
+            push(wt, branch, allow_rewrite=True, dry=self.dry)
             edit_labels(repo, pr["number"], remove=["verdict:approved"], kind="pr", dry=self.dry)
             comment(repo, pr["number"], "Rebased onto main to resolve conflicts; needs a fresh review.",
                     kind="pr", dry=self.dry)
@@ -827,7 +1009,7 @@ class Worker:
 
     def _groom(self, repo: str, iss: dict, labels: set[str]) -> None:
         num = iss["number"]
-        wt = worktree(self.cfg, repo, f"groom-{num}", False)
+        wt = self.worktree(repo, f"groom-{num}", False)
         prompt = fill(load_prompt("groomer"), {"ISSUE_NUMBER": num, "ISSUE_TITLE": iss["title"],
                                                "ISSUE_BODY": iss["body"]})
         self.ledger.record(engine=self.engine, event="job", role="groomer", issue=f"{repo}#{num}")
@@ -869,7 +1051,7 @@ class Worker:
         iss = issue_view(repo, issue) if issue else {"number": 0, "title": role, "body": "", "url": None,
                                                      "comments": []}
         branch = f"f/{iss['number']}-{role}"
-        wt = worktree(self.cfg, repo, branch, False)
+        wt = self.worktree(repo, branch, False)
         open_issues = ""
         if role in ("slicer", "verifier"):
             lst = gh_json(["issue", "list", "-R", repo, "--state", "open", "-L", "300",
@@ -1080,6 +1262,11 @@ def main() -> None:
     m.add_argument("--comment", default=None)
     a = p.parse_args()
 
+    def on_signal(signum, _frame):
+        raise Terminated(f"stopped by signal {signum}")
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGHUP, on_signal)
+
     cfg = Config(a.worker_config)
     if a.cmd == "janitor":
         return janitor(cfg)
@@ -1103,7 +1290,8 @@ def main() -> None:
         if len(prods) > 1:
             raise SystemExit("several products in factory.yml: pass --product NAME")
         wk = Worker(cfg, a.engine, a.dry_run, prods[0]["name"])
-        return wk.run_role(a.role, wk.repo, a.issue, a.milestones)
+        with wk.job_scope():
+            return wk.run_role(a.role, wk.repo, a.issue, a.milestones)
 
     if a.role != "integrator" and not a.engine:
         raise SystemExit("--engine is required for this role")
@@ -1114,6 +1302,8 @@ def main() -> None:
     while True:
         try:
             did = wk.run(a.role)
+        except Terminated:
+            raise SystemExit(143)
         except Exception as e:  # keep the loop alive
             log(f"error: {e}")
             did = False

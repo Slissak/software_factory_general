@@ -7,6 +7,9 @@
 | `project has no field 'Stage'` | Board not bootstrapped | Rerun `bootstrap-github.sh … --project-number N` |
 | Worker finds nothing to do but Ready has cards | Engine/points/risk don't match routing, or issue author not in `allowed_authors` | Check labels on the card and `routing.builder.<engine>` in `factory.yml` |
 | Two workers on the same card | Clock skew or a manual claim | Claims resolve to the earliest; the loser releases. If both ran, close the duplicate PR |
+| `factory-error: … another job on this machine is still on this branch` | Two jobs on one machine wanted the same branch (e.g. a rework while a rebase runs, or an engine still alive after its worker died) | Nothing to do: the second job released the card and a later pass picks it up. If it repeats, look for a leftover engine process (`ps`) |
+| `refusing to push: worktree is on '…'` / `HEAD no longer contains …` | The engine switched branches or reset history in its worktree | Nothing was pushed. The work is kept under `refs/factory/saved/<branch>/…`; check the engine log, and tighten the engine's tool rules if it ran git commands it shouldn't |
+| Push rejected: `stale info` | Someone else pushed to the branch while the job ran | Nothing was overwritten. The card goes back to Ready and the next job starts from the new remote branch |
 | Card stuck In Progress | Worker died | Wait for Janitor (timeout) or comment `factory-release: janitor <time> manual` and move to Ready |
 | Local model: "model not found" | Wrong model id | Copy the exact id from LM Studio into `worker.yml` |
 | Local model: tools don't work / edits fail | Model lacks tool calling or context too small | Use a tool-capable coding model, raise context length, update LM Studio |

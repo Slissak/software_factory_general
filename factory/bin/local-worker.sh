@@ -17,7 +17,9 @@ PORT=$(awk '/^  local:/{f=1} f&&/^    base_url:/{n=split($2,a,":"); print a[n]; 
 MODEL=$(awk '/^  local:/{f=1} f&&/^    model:/{print $2; exit}' "$CFG")
 CTX=$(awk '/^  local:/{f=1} f&&/^    context_tokens:/{print $2; exit}' "$CFG")
 POLL=$(awk '/^poll_seconds:/{print $2}' "$CFG"); POLL=${POLL:-300}
-JOB_MAX_MIN=$(( $(awk '/^  local:/{f=1} f&&/^    timeout_minutes:/{print $2; exit}' "$CFG") + 15 ))
+# Watchdog limit: the engine's own timeout (factory.py's default is 90 min when unset) + 15.
+JOB_TIMEOUT=$(awk '/^  local:/{f=1} f&&/^    timeout_minutes:/{print $2; exit}' "$CFG")
+JOB_MAX_MIN=$(( ${JOB_TIMEOUT:-90} + 15 ))
 
 log() { print -r -- "[$(date -u +%FT%TZ)] $*" >> "$LOG"; }
 
@@ -51,7 +53,9 @@ run_job() {  # one --once job with a watchdog; returns 0 if the log shows it did
   before=$(wc -l < "$LOG")
   python3 "$FACTORY/factory/bin/factory.py" work --role "$role" --engine local --once >> "$LOG" 2>&1 &
   pid=$!
-  ( sleep $(( JOB_MAX_MIN * 60 )); kill -TERM $pid 2>/dev/null ) &
+  # SIGTERM lets factory.py stop the engine's whole process group and release its claim;
+  # SIGKILL is the fallback if it hasn't exited a minute later.
+  ( sleep $(( JOB_MAX_MIN * 60 )); kill -TERM $pid 2>/dev/null; sleep 60; kill -KILL $pid 2>/dev/null ) &
   local dog=$!
   wait $pid; kill $dog 2>/dev/null
   after=$(wc -l < "$LOG")
