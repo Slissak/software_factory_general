@@ -40,6 +40,7 @@ It is built to run on **subscriptions and local models, not shared API keys**: e
 8. [Make human decisions (ADRs, approvals)](howto/08-human-decisions.md)
 9. [Add or change an agent](howto/09-add-or-change-an-agent.md)
 10. [Troubleshooting](howto/10-troubleshooting.md)
+11. [First live run on a trial repo](howto/11-first-live-run.md) — do this once before pointing workers at a real product
 
 ## What's in the box
 
@@ -65,7 +66,7 @@ templates/   files copied into every product repo (AGENTS.md, issue/PR templates
 | Weekly metrics report, daily worker summaries | ⏳ described in docs; first tasks to build *with* the factory |
 | Auto-triggering planning roles from labels | ⏳ manual `run` for now — keeps humans in the loop at the start |
 
-The script has been syntax- and unit-checked but not yet run against a live GitHub org. Its worktree, locking and push checks have tests that use local git repos: `python3 -m unittest discover -s factory/tests`. Do your first run with `--once --dry-run`, then `--once`, on a throwaway repo (see [howto 02](howto/02-worker-machine-setup.md#5-dry-run)).
+The script has been syntax- and unit-checked but not yet run against a live GitHub org. Its worktree, locking, push checks and the test-integrity gate have tests that use local git repos: `python3 -m unittest discover -s factory/tests`. Do your first run on a throwaway repo with the checklist in [howto 11](howto/11-first-live-run.md).
 
 ## Ground rules
 
