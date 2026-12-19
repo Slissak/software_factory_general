@@ -30,6 +30,7 @@ docs/      brief, plan, adr
 - Errors: <how to raise/return/log errors>
 - Logging: <library, levels>
 - Tests: every acceptance criterion has a test; name tests `test_<behaviour>`.
+- Tests on `main` are append-only: add tests, never change, delete, rename or skip existing ones. New tests must fail without the change they test. CI enforces both (`test-integrity`); test files are those under `tests/`, `test/`, `__tests__/`, `spec/`, or named `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, `conftest.py`.
 - Dependencies: adding one needs a reason in the PR body and a compatible licence.
 - Config & secrets: read from environment; `.env.example` lists names. Never commit real values.
 

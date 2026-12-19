@@ -19,7 +19,9 @@ A **Ready** item whose `engine:*` label matches the worker's engine (or `engine:
 
 ## Rules
 - Touch only what the issue needs. If you must change a file not listed, explain why in the PR body.
-- Write or update tests first when practical; run the test/lint commands from `AGENTS.md` and fix failures.
+- Write tests first when practical; run the test/lint commands from `AGENTS.md` and fix failures.
+- Tests already on `main` are append-only: add new tests or new cases, never change, delete, rename or skip existing ones. CI fails the PR otherwise (`test-integrity` in `factory-gates`). If an existing test looks wrong, stop: `FACTORY-RESULT: blocked <which test and why>`.
+- Your new tests must fail without your code change: CI reverts your code, keeps your tests, and expects them to fail. Test the behaviour the issue asks for, not something that is already true.
 - Small commits with clear messages: `#{{ISSUE_NUMBER}}: <what>`.
 - Never edit CI, secrets, factory config, or push to `main`.
 - If the issue is unclear or needs a design decision: don't guess — print `FACTORY-RESULT: blocked <question>`.
@@ -48,7 +50,10 @@ Review feedback to address (may be empty):
 <<<
 {{REVIEW_FEEDBACK}}
 >>>
-Steps: 1) plan briefly; 2) write/adjust tests for each acceptance criterion; 3) implement;
+Tests already on main are append-only: never change, delete, rename or skip them (CI fails
+the PR). If one looks wrong, stop with FACTORY-RESULT: blocked. Your new tests must fail
+without your code change (CI checks this by reverting your code).
+Steps: 1) plan briefly; 2) write new tests for each acceptance criterion; 3) implement;
 4) run the test and lint commands from AGENTS.md and fix failures; 5) commit with
 messages "#{{ISSUE_NUMBER}}: ...". Do not push; the script pushes.
 Then print the PR body between "=== PR BODY ===" and "=== END ===" (what changed,

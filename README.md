@@ -60,6 +60,7 @@ templates/   files copied into every product repo (AGENTS.md, issue/PR templates
 | Builder, Reviewer, Integrator, Groomer loops | ✅ `factory.py work --role …` |
 | Intake, Architect, Planner, Slicer, Verifier, Scribe | ✅ on demand: `factory.py run --role …` (humans trigger them) |
 | Quality gates + main-guard | ✅ `templates/.github/workflows/factory-gates.yml` |
+| Test integrity (no editing/skipping existing tests, no vacuous tests) | ✅ `templates/.github/scripts/test-integrity.sh`, run by `factory-gates` |
 | Janitor (stale claims, unblocking, reminders) | ✅ hourly Action in this repo |
 | Weekly metrics report, daily worker summaries | ⏳ described in docs; first tasks to build *with* the factory |
 | Auto-triggering planning roles from labels | ⏳ manual `run` for now — keeps humans in the loop at the start |

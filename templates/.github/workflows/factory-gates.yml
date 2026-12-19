@@ -1,10 +1,10 @@
-# Factory quality gates for product repos (G3 + G4 in docs/06).
+# Factory quality gates for product repos (G3, G3b + G4 in docs/06).
 # Deterministic: no AI, no model credentials.
 name: factory-gates
 
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
   push:
     branches: [main]
 
@@ -22,7 +22,7 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       MAX_LINES: "400"
       # Keep in sync with high_risk_paths in factory/factory.yml
-      HIGH_RISK_REGEX: '^(\.github/workflows/|AGENTS\.md|infra/|migrations/|package\.json|pyproject\.toml|requirements\.txt)'
+      HIGH_RISK_REGEX: '^(\.github/(workflows|scripts)/|AGENTS\.md|infra/|migrations/|package\.json|pyproject\.toml|requirements\.txt)'
     steps:
       - name: PR links an issue
         run: |
@@ -45,18 +45,50 @@ jobs:
             echo "::warning::touches high-risk paths; human approval required to merge"
           fi
 
+  test-integrity:
+    # G3b: builders write the tests that grade them; keep that grader honest.
+    # Runs the script from the BASE branch, so a PR cannot weaken its own gate.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the merge commit plus history, so origin/<base>...HEAD is the PR's change
+      - name: Existing tests append-only, no new skips, code changes come with tests
+        run: |
+          git show "origin/$BASE_REF:.github/scripts/test-integrity.sh" > "$RUNNER_TEMP/ti.sh" 2>/dev/null \
+            || cp .github/scripts/test-integrity.sh "$RUNNER_TEMP/ti.sh"
+          bash "$RUNNER_TEMP/ti.sh" static
+
   checks:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the merge commit plus history, so origin/<base>...HEAD is the PR's change
       # Replace with your stack's setup (setup-python, setup-node, …) once the plan picks one.
       - name: Lint
         run: if [ -f Makefile ] && grep -q '^lint:' Makefile; then make lint; else echo "no lint target yet"; fi
       - name: Test
+        # No test target only passes for PRs without code changes; test-integrity fails the rest.
         run: if [ -f Makefile ] && grep -q '^test:' Makefile; then make test; else echo "no test target yet"; fi
       - name: Build
         run: if [ -f Makefile ] && grep -q '^build:' Makefile; then make build; else echo "no build target yet"; fi
+      # Last step: it reverts the PR's code changes in this checkout.
+      - name: New tests fail without the change
+        run: |
+          git show "origin/$BASE_REF:.github/scripts/test-integrity.sh" > "$RUNNER_TEMP/ti.sh" 2>/dev/null \
+            || cp .github/scripts/test-integrity.sh "$RUNNER_TEMP/ti.sh"
+          bash "$RUNNER_TEMP/ti.sh" vacuity
 
   main-guard:
     # On GitHub Free + private repos there is no branch protection. Flag direct pushes to main.

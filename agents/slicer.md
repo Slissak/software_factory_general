@@ -24,6 +24,7 @@ A JSON array printed between `=== ISSUES JSON ===` and `=== END ===`. The worker
   "risk": "low",
   "engine": "local",
   "type": "task",
+  "tests": "new",
   "area": "feeds",
   "blocked_by": ["M1-01"]
 }]
@@ -36,6 +37,7 @@ A JSON array printed between `=== ISSUES JSON ===` and `=== END ===`. The worker
 - Vertical slices; walking skeleton first.
 - Same file in two issues → order them with `blocked_by`.
 - Engine: `local` for 1–2 pts low risk and most 3 pts low risk; `claude`/`codex` for 5 pts, medium/high risk, or tricky algorithms; `any` when unsure.
+- `tests`: `"new"` (default: the PR must add tests that fail without its change) or `"none"` for behaviour-neutral work only (refactor, chore, dependency bump, docs) — it becomes the label `no-new-tests`. Never plan to change existing tests: if an issue truly needs it, set risk `high` and say so in the goal; a human adds `tests-change-ok`.
 - High risk if it touches: architecture, public API, schema/migration, auth, secrets, money, data deletion, CI/CD.
 
 ## Exit
