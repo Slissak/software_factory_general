@@ -17,6 +17,7 @@ PORT=$(awk '/^  local:/{f=1} f&&/^    base_url:/{n=split($2,a,":"); print a[n]; 
 MODEL=$(awk '/^  local:/{f=1} f&&/^    model:/{print $2; exit}' "$CFG")
 CTX=$(awk '/^  local:/{f=1} f&&/^    context_tokens:/{print $2; exit}' "$CFG")
 POLL=$(awk '/^poll_seconds:/{print $2}' "$CFG"); POLL=${POLL:-300}
+GRAPHQL_FLOOR=600   # GraphQL points to keep in reserve; one idle cycle reads the board three times
 # Watchdog limit: the engine's own timeout (factory.py's default is 90 min when unset) + 15.
 JOB_TIMEOUT=$(awk '/^  local:/{f=1} f&&/^    timeout_minutes:/{print $2; exit}' "$CFG")
 JOB_MAX_MIN=$(( ${JOB_TIMEOUT:-90} + 15 ))
@@ -33,6 +34,17 @@ wait_for_github() {  # network outage: back off up to 10 min between checks
     log "GitHub unreachable; retry in ${delay}s"
     sleep $delay; (( delay = delay < 600 ? delay * 2 : 600 ))
   done
+  # The board is read through GraphQL, whose hourly budget is separate from REST's.
+  # Below the floor, sleep until it resets instead of failing every board read.
+  local rl left reset wait
+  rl=$(gh api graphql -f query='{rateLimit{remaining resetAt}}' \
+       --jq '.data.rateLimit | "\(.remaining) \(.resetAt | fromdate)"' 2>/dev/null) || return 0
+  read -r left reset <<< "$rl"
+  if (( left < GRAPHQL_FLOOR )); then
+    (( wait = reset - $(date +%s) + 30 )); (( wait < 60 )) && wait=60
+    log "GraphQL budget low ($left left); sleeping ${wait}s until reset"
+    sleep $wait
+  fi
 }
 
 ensure_model() {  # LM Studio may have restarted or been quit
