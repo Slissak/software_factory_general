@@ -169,22 +169,60 @@ class Board:
         self.number = str(product["project_number"])
         self.field_name = product["board"]["field"]
         self._meta = None
+        self._cache_dir = cfg.work_dir / "cache"
+
+    # Board reads go through GraphQL, whose 5,000/h budget is shared by every worker and the
+    # operator on this GitHub login. One idle cycle runs three roles back to back; a short
+    # on-disk cache lets them share one listing. Every board write drops it.
+    ITEMS_TTL_S = 90
+    META_TTL_S = 3600
+
+    def _cache_path(self, kind: str) -> Path:
+        return self._cache_dir / f"board-{self.org}-{self.number}-{kind}.json"
+
+    def _cache_get(self, kind: str, ttl: float):
+        p = self._cache_path(kind)
+        try:
+            if time.time() - p.stat().st_mtime < ttl:
+                return json.loads(p.read_text())
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def _cache_put(self, kind: str, value) -> None:
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._cache_path(kind).with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(value))
+            tmp.replace(self._cache_path(kind))
+        except OSError:
+            pass
+
+    def invalidate(self) -> None:
+        self._cache_path("items").unlink(missing_ok=True)
 
     def meta(self) -> dict:
+        if self._meta is None:
+            self._meta = self._cache_get("meta", self.META_TTL_S)
         if self._meta is None:
             proj = gh_json(["project", "view", self.number, "--owner", self.org, "--format", "json"])
             fields = gh_json(["project", "field-list", self.number, "--owner", self.org,
                               "--format", "json", "-L", "100"])["fields"]
             self._meta = {"project_id": proj["id"], "fields": {f["name"]: f for f in fields}}
+            self._cache_put("meta", self._meta)
         return self._meta
 
     def items(self) -> list[dict]:
+        cached = self._cache_get("items", self.ITEMS_TTL_S)
+        if cached is not None:
+            return cached
         data = gh_json(["project", "item-list", self.number, "--owner", self.org,
                         "--format", "json", "-L", "1000"])
         items = []
         for it in data.get("items", []):
             norm = {k.lower(): v for k, v in it.items()}
             items.append(norm)
+        self._cache_put("items", items)
         return items
 
     def stage_of(self, item: dict) -> str:
@@ -219,6 +257,7 @@ class Board:
     def add(self, url: str) -> str:
         out = gh_json(["project", "item-add", self.number, "--owner", self.org, "--url", url,
                        "--format", "json"])
+        self.invalidate()
         return out["id"]
 
     def _set_select(self, item_id: str, field: str, value: str) -> None:
@@ -230,12 +269,14 @@ class Board:
             raise RuntimeError(f"field '{field}' has no option '{value}'")
         sh(["gh", "project", "item-edit", "--id", item_id, "--field-id", f["id"],
             "--project-id", self.meta()["project_id"], "--single-select-option-id", opt["id"]])
+        self.invalidate()
 
     def set_number(self, item_id: str, field: str, value: float) -> None:
         f = self.meta()["fields"].get(field)
         if f:
             sh(["gh", "project", "item-edit", "--id", item_id, "--field-id", f["id"],
                 "--project-id", self.meta()["project_id"], "--number", str(value)])
+            self.invalidate()
 
     def move(self, url: str, stage: str, dry: bool = False) -> None:
         log(f"move {url} -> {stage}")

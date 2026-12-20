@@ -55,3 +55,45 @@ class FindItemTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoardCacheTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.b = board()
+        self.b._cache_dir = Path(self.tmp.name)
+        self.listing = {"items": [{"id": "PVTI_1", "Stage": "Ready", "content": {"url": URL}}]}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_second_read_within_ttl_uses_the_cache(self):
+        with mock.patch.object(factory, "gh_json", return_value=self.listing) as gh:
+            first = self.b.items()
+            second = board_with(self.b._cache_dir).items()  # another process, same machine
+        self.assertEqual(gh.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertEqual(first[0]["stage"], "Ready")
+
+    def test_expired_cache_reads_again(self):
+        with mock.patch.object(factory, "gh_json", return_value=self.listing) as gh:
+            self.b.items()
+            with mock.patch.object(factory.Board, "ITEMS_TTL_S", 0):
+                self.b.items()
+        self.assertEqual(gh.call_count, 2)
+
+    def test_a_board_write_drops_the_cache(self):
+        self.b._meta = {"project_id": "P", "fields": {"Stage": {"id": "F", "options": [{"id": "O", "name": "Done"}]}}}
+        with mock.patch.object(factory, "gh_json", return_value=self.listing) as gh, \
+                mock.patch.object(factory, "sh"):
+            self.b.items()
+            self.b._set_select("PVTI_1", "Stage", "Done")
+            self.b.items()
+        self.assertEqual(gh.call_count, 2)
+
+
+def board_with(cache_dir):
+    b = board()
+    b._cache_dir = cache_dir
+    return b
