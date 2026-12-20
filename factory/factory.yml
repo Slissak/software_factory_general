@@ -23,6 +23,19 @@ claims:
   timeout_minutes: 120        # janitor releases claims older than this; keep it ABOVE every
                               # engine's timeout_minutes (default 90) in worker.yml
 
+# Topics no agent decides on its own, whatever taste/ says. An agent that meets one raises it
+# for a human the way its role guide says (decision issue, needs-human comment, or
+# FACTORY-RESULT: blocked naming the gate). The operator (Claude Code) follows the same list.
+human_gates:
+  - "Money: any new paid service, plan upgrade, recurring cost or billing setting"
+  - "Security: credentials, tokens, authentication, secrets handling, or widening agent tool permissions"
+  - "Accounts and domains: domain purchase, DNS, account or organisation settings, adding people"
+  - "Going public: publishing anything for the first time, or changing what is public or its licence"
+  - "Architecture: a new ADR, reversing an ADR, or a new external service the product depends on"
+  - "Licences: a tool, model or dataset whose licence is not clearly open for our use"
+  - "Irreversible actions: deleting data, history or repositories"
+  - "CI and workflows: any change under .github/"
+
 # Which model may take which work. "local" = free but weaker; "claude"/"codex" = strong but limited.
 routing:
   builder:                    # which issues each engine may build (by points and risk)

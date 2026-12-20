@@ -102,7 +102,32 @@ def load_prompt(role: str) -> str:
     # role's guide (Mission, Rules, exact output format) with the prompt.
     guide = text[:text.index("## Prompt")].strip()
     return (f"{m.group(1)}\n\nRole guide: this is agents/{role}.md. Follow its Rules and "
-            f"its output format exactly.\n<<<\n{guide}\n>>>\n")
+            f"its output format exactly.\n<<<\n{guide}\n>>>\n" + standards_block())
+
+
+def standards_block() -> str:
+    """Taste files and human gates, sent with every role's prompt (the product repo has neither)."""
+    parts = []
+    taste = FACTORY_ROOT / "taste"
+    if taste.is_dir():
+        for f in sorted(taste.glob("*.md")):
+            if f.name != "README.md":
+                parts.append(f.read_text().strip())
+    try:
+        gates = yaml.safe_load((FACTORY_ROOT / "factory" / "factory.yml").read_text()).get("human_gates") or []
+    except Exception:
+        gates = []
+    out = "\nFactory standards (decided by the humans; follow them and do not ask about what they answer):\n<<<\n"
+    out += "\n\n".join(parts) if parts else "(none recorded)"
+    out += "\n>>>\n"
+    if gates:
+        out += ("Human gates: never decide these yourself. If your task needs one, raise it for a human "
+                "the way your role guide says, or end with FACTORY-RESULT: blocked and name the gate.\n")
+        out += "".join(f"- {g}\n" for g in gates)
+    out += ("Lessons: if this job taught you something a future job should know (a tool quirk, a missing "
+            "permission, a repeated failure, a preference the human stated), write one line per lesson "
+            "before your FACTORY-RESULT line, as: FACTORY-LESSON: <one sentence>. Write none if nothing new.\n")
+    return out
 
 
 def fill(template: str, values: dict) -> str:
@@ -647,11 +672,25 @@ def run_engine(cfg: Config, engine: str, prompt: str, cwd: Path, read_only=False
     if timed_out:  # treated as a failed job; partial commits get pushed
         out += "\nFACTORY-RESULT: failed engine timed out"
     logf.write_text(out)
+    record_lessons(cfg, out, engine, role, job_name)
     pats = cfg.shared.get("limit_error_patterns", [])
     hit = code != 0 and any(p.lower() in out.lower() for p in pats)
     if "FACTORY-RESULT:" not in out and any(p.lower() in out.lower() for p in pats):
         hit = True
     return out, hit
+
+
+def record_lessons(cfg: Config, out: str, engine: str, role: str | None, job_name: str) -> None:
+    """Append FACTORY-LESSON lines to ~/.factory/lessons.jsonl for the operator to review."""
+    lessons = [l.strip().split(":", 1)[1].strip() for l in out.splitlines()
+               if l.strip().startswith("FACTORY-LESSON:")]
+    lessons = [l for l in lessons if l]
+    if not lessons:
+        return
+    with (cfg.work_dir / "lessons.jsonl").open("a") as fh:
+        for text in lessons:
+            fh.write(json.dumps({"ts": iso(now()), "engine": engine, "role": role,
+                                 "job": job_name, "lesson": text[:500]}) + "\n")
 
 
 # ----------------------------------------------------------------- selection helpers

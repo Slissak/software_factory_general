@@ -38,3 +38,9 @@ Each worker appends a daily summary comment to the current report (jobs run, ok/
 | Merge conflicts | Slicer orders issues touching the same files; Integrator merges oldest first |
 | Agents ask humans too much | Answer once, then write the answer into `AGENTS.md` or an ADR |
 | Scope creep in PRs | Add "do not change files not listed unless required; explain why" to builder prompt; `factory-gates` size limit |
+
+## Taste, human gates and lessons (added 2026-12-20)
+- `taste/*.md` holds what the humans have already decided, by topic (security, cost, code, licensing, process). Every role's prompt carries it, so agents follow it instead of asking again. Only decided things go there, each with its source; see `taste/README.md`.
+- `human_gates` in `factory/factory.yml` lists the topics no agent decides alone (money, security, accounts and domains, going public, architecture, licences, irreversible actions, CI). Agents raise them for a human; the operator follows the same list.
+- Any job can end with `FACTORY-LESSON: <sentence>` lines. `run_engine` appends them to `~/.factory/lessons.jsonl`. After each session the operator (Claude Code) reviews new lessons: fixes to the factory, prompts or `howto/10-troubleshooting.md` go straight into a commit; anything that would change `taste/` waits for a human's OK.
+- When the factory itself misbehaves, stop the task, fix the factory and its docs, then resume.
