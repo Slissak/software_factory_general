@@ -190,7 +190,27 @@ class Board:
     def stage_of(self, item: dict) -> str:
         return item.get(self.field_name.lower(), "") or ""
 
+    _ITEM_QUERY = """query($url: URI!) { resource(url: $url) {
+      ... on Issue { projectItems(first: 20) { nodes { id project { number owner {
+        ... on Organization { login } ... on User { login } } } } } }
+      ... on PullRequest { projectItems(first: 20) { nodes { id project { number owner {
+        ... on Organization { login } ... on User { login } } } } } } } }"""
+
     def find_item(self, url: str) -> dict | None:
+        """This board's item for an issue/PR URL, or None. Asks for that one issue's project
+        items (a few GraphQL points) instead of listing the whole board (hundreds)."""
+        try:
+            data = gh_json(["api", "graphql", "-f", f"query={self._ITEM_QUERY}", "-f", f"url={url}"])
+            nodes = ((((data or {}).get("data") or {}).get("resource") or {})
+                     .get("projectItems") or {}).get("nodes") or []
+            for n in nodes:
+                p = n.get("project") or {}
+                if (str(p.get("number")) == str(self.number)
+                        and ((p.get("owner") or {}).get("login") or "").lower() == self.org.lower()):
+                    return {"id": n["id"]}
+            return None
+        except Exception:  # fall back to the full listing
+            pass
         for it in self.items():
             if (it.get("content") or {}).get("url") == url:
                 return it
