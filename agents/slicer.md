@@ -34,6 +34,8 @@ A JSON array printed between `=== ISSUES JSON ===` and `=== END ===`. The worker
 - Only the next one or two milestones in detail.
 - Points 1, 2, 3 or 5. Never 8 — split instead.
 - ≤ 5 acceptance criteria per issue, each testable.
+- Size: aim for ≤ 300 changed lines including tests (CI fails PRs over 400, lockfiles excluded). Estimate code plus tests; tests are often 40% of a PR. Two new modules, or a model runner plus a CLI, is usually too much for one issue.
+- Split by risk: when an issue mixes pure logic (parsing, maths, formatting, validation, no model or network) with model loading, CLIs or I/O, make the pure part its own `low`-risk 1–3 pt issue (engine `local` or `any`), and block the rest on it. This keeps the local engine busy with work that suits it.
 - Vertical slices; walking skeleton first.
 - Same file in two issues → order them with `blocked_by`.
 - Engine: `local` for 1–2 pts low risk and most 3 pts low risk; `claude`/`codex` for 5 pts, medium/high risk, or tricky algorithms; `any` when unsure.
