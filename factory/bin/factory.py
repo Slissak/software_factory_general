@@ -826,6 +826,9 @@ class Worker:
             if not ok:
                 log(f"budget: {why}")
                 return False
+            if self.dry:  # report the pick only: no claim, ledger entry, worktree or engine job
+                log(f"dry-run: would build {repo}#{num} with {self.engine} on f/{num}-{slug(iss['title'])}")
+                return True
             nonce = try_claim(self.cfg, repo, num, dry=self.dry)
             if not nonce:
                 continue
@@ -953,6 +956,9 @@ class Worker:
                 if not ok:
                     log(f"budget: {why}")
                     return False
+                if self.dry:
+                    log(f"dry-run: would review {repo} PR #{pr['number']} with {self.engine}")
+                    return True
                 nonce = try_claim(self.cfg, repo, pr["number"], kind="pr", dry=self.dry)
                 if not nonce:
                     continue
@@ -1062,6 +1068,9 @@ class Worker:
         if not engine:
             comment(repo, pr["number"], "Merge conflict; needs a builder to rebase.", kind="pr", dry=self.dry)
             return
+        if self.dry:
+            log(f"dry-run: would rebase {repo} PR #{pr['number']} ({branch}) with {engine}")
+            return
         try:
             wt = self.worktree(repo, branch, True)
         except BranchBusy as e:
@@ -1097,6 +1106,9 @@ class Worker:
             labels = labels_of(iss)
             if labels & {"type:epic", "needs-split", "needs-human"} or current_claim(iss["comments"]):
                 continue
+            if self.dry:
+                log(f"dry-run: would groom {repo}#{num} with {self.engine}")
+                return True
             nonce = try_claim(self.cfg, repo, num, dry=self.dry)
             if not nonce:
                 continue
@@ -1151,6 +1163,9 @@ class Worker:
         iss = issue_view(repo, issue) if issue else {"number": 0, "title": role, "body": "", "url": None,
                                                      "comments": []}
         branch = f"f/{iss['number']}-{role}"
+        if self.dry:
+            log(f"dry-run: would run {role} on {repo}#{iss['number']} with {self.engine} on {branch}")
+            return
         wt = self.worktree(repo, branch, False)
         open_issues = ""
         if role in ("slicer", "verifier"):
