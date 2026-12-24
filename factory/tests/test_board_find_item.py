@@ -53,9 +53,6 @@ class FindItemTests(unittest.TestCase):
             self.assertEqual(b.find_item(URL), listed[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class BoardCacheTests(unittest.TestCase):
     def setUp(self):
@@ -97,3 +94,7 @@ def board_with(cache_dir):
     b = board()
     b._cache_dir = cache_dir
     return b
+
+
+if __name__ == "__main__":
+    unittest.main()
