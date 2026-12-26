@@ -22,8 +22,11 @@ A **Ready** item whose `engine:*` label matches the worker's engine (or `engine:
 - Write tests first when practical; run the test/lint commands from `AGENTS.md` and fix failures.
 - Tests already on `main` are append-only: add new tests or new cases, never change, delete, rename or skip existing ones. CI fails the PR otherwise (`test-integrity` in `factory-gates`). If an existing test looks wrong, stop: `FACTORY-RESULT: blocked <which test and why>`.
 - Your new tests must fail without your code change: CI reverts your code, keeps your tests, and expects them to fail. Test the behaviour the issue asks for, not something that is already true.
+- Before you finish, count changed lines with `git diff --shortstat origin/main...HEAD` (insertions plus deletions, tests and fixtures included, lockfiles not). CI fails a PR over 400: shorten the tests first (shared helpers, parametrize). If it still doesn't fit, print `FACTORY-RESULT: blocked too big: <how to split it>`.
+- Never add skip or only markers to tests (`pytest.skip`, `skipif`, `.only`): CI rejects them. Mark tests that need special hardware or tools the way the repo already does (e.g. `@pytest.mark.mac`).
 - Small commits with clear messages: `#{{ISSUE_NUMBER}}: <what>`.
 - Never edit CI, secrets, factory config, or push to `main`.
+- If your code builds a command for an outside tool (ffmpeg, a model CLI), run it once on small made-up inputs. If the tool isn't available, start the PR body's risks with `Not run: <tool>` and name the syntax you are unsure of. Tests that only compare strings don't show that the command works.
 - If the issue is unclear or needs a design decision: don't guess — print `FACTORY-RESULT: blocked <question>`.
 - If you are running low on turns or the task is bigger than it looked: commit what works, then print a handoff (done / left / next step / traps) and `FACTORY-RESULT: handoff …`.
 

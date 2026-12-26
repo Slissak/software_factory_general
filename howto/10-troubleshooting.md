@@ -28,6 +28,7 @@
 | Merges never happen | Integrator not running, checks pending, or `risk:high` without `human-approved` | Run `work --role integrator --once` and read its log lines |
 | Janitor workflow fails | `FACTORY_GH_TOKEN` missing/expired | Recreate the token (howto 01, step 6) |
 | Direct push to main issue created | Someone pushed without a PR | Review the commit; revert if needed; remind the team |
+| CI is green but a generated command (e.g. ffmpeg) fails for real | Tests only compared strings; CI doesn't have the tool | Before merging, run the command on small made-up inputs. If it fails, post a review with `VERDICT: changes`, label the PR `verdict:changes` and the issue `rework`, comment `factory-rework: round N (PR #P)` on the issue, and move the card to Ready |
 
 ## Reading logs
 Every engine run is saved to `~/.factory/logs/<time>_<engine>_<job>.log`. The board's issue timeline shows the claim / handoff / release comments in order — start there.
