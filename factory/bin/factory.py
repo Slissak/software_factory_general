@@ -1522,10 +1522,10 @@ def main() -> None:
         raise SystemExit("--engine is required for this role")
     if a.engine:
         cfg.engine(a.engine)  # validate
+    if not a.dry_run:
+        prune_if_due(cfg)  # leftover worktrees and old saved refs, at most every cleanup_hours
     wk = Worker(cfg, a.engine, a.dry_run, a.product)
     sh(["git", "pull", "--ff-only"], cwd=FACTORY_ROOT, check=False)  # pick up prompt changes
-    if not a.dry_run:
-        prune_if_due(cfg)
     while True:
         try:
             did = wk.run(a.role)
