@@ -20,6 +20,7 @@ python3 factory/bin/factory.py status                                   # board 
 python3 factory/bin/factory.py work --role builder  --engine local  --loop
 python3 factory/bin/factory.py work --role reviewer --engine claude --once
 python3 factory/bin/factory.py work --role integrator --loop           # one per team is enough
+python3 factory/bin/factory.py cleanup --dry-run                        # what leftover worktrees / saved work would go
 ```
 Workers serve every product in `factory.yml`, checking each board in turn; add `--product <name>` to focus on one. `--once` does one job and exits; `--loop` keeps going, sleeping `poll_seconds` when there's nothing to do. Stop with Ctrl-C — the current job's claim is released when it ends; if you kill it mid-job, the Janitor releases it after the timeout.
 
@@ -32,3 +33,4 @@ Workers serve every product in `factory.yml`, checking each board in turn; add `
 - Never claim a card by hand that a worker holds (check the latest `factory-claim` comment).
 - To take a card yourself (human build), comment `factory-claim: <your-login> <utc-time> manual`, assign yourself, and move it to In Progress.
 - Rebooting your machine mid-job is fine — work in progress is in the worktree, and the Janitor puts the card back after the timeout. Handoff notes help the next worker.
+- Leftovers clean themselves up. A worktree left by a job that died is removed within `cleanup_hours` (default 6) once no job holds its branch, and anything unpushed in it is first kept under `refs/factory/saved/` for `saved_refs_keep_days` (default 14). To recover such work: `git -C ~/.factory/repos/<repo> for-each-ref refs/factory/saved/`, then `git -C ~/.factory/repos/<repo> branch rescue <ref>`.
