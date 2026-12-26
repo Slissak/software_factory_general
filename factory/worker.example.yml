@@ -6,6 +6,8 @@ github_user: carol            # the gh login this machine uses
 factory_repo_path: ~/factory  # local clone of the factory repo (this kit)
 work_dir: ~/.factory          # worktrees, logs, ledger
 poll_seconds: 300             # how often --loop looks for work
+min_free_disk_gb: 20          # start no engine job below this much free disk
+log_retention_days: 30        # delete engine job logs older than this; 0 keeps them all
 
 # Engines this machine offers. Remove the ones you don't have.
 engines:
