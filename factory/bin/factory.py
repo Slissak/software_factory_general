@@ -454,9 +454,10 @@ ANSWER_RE = re.compile(r"^(answer|decision):", re.I)
 
 def answers(comments: list[dict], allowed: set[str]) -> list[str]:
     """Comments a human wrote as `answer: ...` or `decision: ...`. Workers may share the human's
-    login, so the prefix (never written by a worker) is what tells them apart."""
+    login, so the prefix (never written by a worker) is what tells them apart. They go into prompts,
+    so with no allowed_authors nobody is trusted."""
     return [c["body"] for c in comments if ANSWER_RE.match(c["body"])
-            and (not allowed or (c.get("author") or {}).get("login") in allowed)]
+            and (c.get("author") or {}).get("login") in allowed]
 
 
 def with_answers(iss: dict, allowed: set[str]) -> str:
@@ -1142,7 +1143,7 @@ class Worker:
 
     def _send_back(self, repo: str, iss: dict, n: int) -> None:
         """Return a card to Ready for rework, or to a human after too many rounds."""
-        rounds = sum(1 for c in iss.get("comments", []) if c["body"].startswith("factory-rework")) + 1
+        rounds = attempts(iss.get("comments", []), "factory-rework:", self.allowed) + 1
         comment(repo, iss["number"], f"factory-rework: round {rounds} (PR #{n})", dry=self.dry)
         if rounds >= self.prod["limits"].get("max_rework_cycles", 3):
             edit_labels(repo, iss["number"], add=["needs-human"], dry=self.dry)
@@ -1184,8 +1185,7 @@ class Worker:
                     did = True
                     continue
                 if mss == "DIRTY":
-                    self._resolve_conflict(repo, pr, iss)
-                    did = True
+                    did = self._resolve_conflict(repo, pr, iss) or did
                     continue
                 if mss in ("CLEAN", "HAS_HOOKS", "UNSTABLE", "UNKNOWN"):
                     log(f"merging PR #{n}")
@@ -1208,22 +1208,31 @@ class Worker:
         edit_labels(repo, n, add=["verdict:changes"], remove=["verdict:approved"], kind="pr", dry=self.dry)
         self._send_back(repo, iss, n)
 
-    def _resolve_conflict(self, repo: str, pr: dict, iss: dict | None) -> None:
-        engine = "local" if "local" in self.cfg.worker.get("engines", {}) else self.engine
+    def _resolve_conflict(self, repo: str, pr: dict, iss: dict | None) -> bool:
+        """Rebase a conflicting PR. False if nothing was done and it should wait for a later pass."""
+        engine = self.engine or ("local" if "local" in self.cfg.worker.get("engines", {}) else None)
         branch = pr["headRefName"]
         if not engine:
             comment(repo, pr["number"], "Merge conflict; needs a builder to rebase.", kind="pr", dry=self.dry)
-            return
+            return True
+        ok, why = self.ledger.can_start(engine)
+        if not ok:
+            log(f"PR #{pr['number']} conflicts; not rebasing yet: {why}")
+            return False
         if self.dry:
             log(f"dry-run: would rebase {repo} PR #{pr['number']} ({branch}) with {engine}")
-            return
+            return True
         try:
             wt = self.worktree(repo, branch, True)
         except BranchBusy as e:
             log(f"{e}; trying PR #{pr['number']} again next pass")
-            return
+            return False
+        self.ledger.record(engine=engine, event="job", role="integrator", pr=f"{repo}#{pr['number']}")
         prompt = fill(load_prompt("integrator"), {"BRANCH": branch})
-        out, _ = run_engine(self.cfg, engine, prompt, wt, job_name=f"rebase{pr['number']}", role="builder")
+        out, hit = run_engine(self.cfg, engine, prompt, wt, job_name=f"rebase{pr['number']}", role="builder")
+        if hit:  # says nothing about the conflict; the ledger now cools the engine down
+            self.ledger.record(engine=engine, event="limit")
+            return False
         status, summary = result_line(out)
         if status == "ok":
             push(wt, branch, allow_rewrite=True, dry=self.dry)
@@ -1238,6 +1247,7 @@ class Worker:
             if iss:
                 edit_labels(repo, iss["number"], add=["rework"], dry=self.dry)
                 self.board.move(iss["url"], "Ready", self.dry)
+        return True
 
     # ---------- groomer
     def groomer(self) -> bool:
@@ -1575,6 +1585,9 @@ def main() -> None:
         prods = cfg.products(a.product)
         if len(prods) > 1:
             raise SystemExit("several products in factory.yml: pass --product NAME")
+        why = None if a.dry_run else low_resources(cfg)
+        if why:
+            raise SystemExit(f"not starting a {a.role} job: {why}")
         wk = Worker(cfg, a.engine, a.dry_run, prods[0]["name"])
         with wk.job_scope():
             return wk.run_role(a.role, wk.repo, a.issue, a.milestones)

@@ -160,6 +160,41 @@ class StallTests(GhCase):
         self.board.move.assert_called_with("u7", "Ready", False)
 
 
+    def test_an_answer_gives_the_card_fresh_rework_rounds(self):
+        rework = c("factory-rework: round 1 (PR #9)")
+        w = self.worker()
+        w._send_back("acme/app", issue(rework, rework), 9)
+        self.board.move.assert_called_with("u7", "Needs Human", False)
+        w._send_back("acme/app", issue(rework, rework, rework, c("answer: do z")), 9)
+        self.board.move.assert_called_with("u7", "Ready", False)
+
+    def test_no_allowed_authors_means_no_trusted_answers(self):
+        self.assertEqual(factory.answers([c("answer: B")], set()), [])
+
+    def rebase(self, budget=(True, ""), hit=False):
+        w = self.worker("claude")
+        w.cfg.worker = {"engines": {"local": {}, "claude": {}}}
+        w.ledger, w.worktree = mock.Mock(), mock.Mock()
+        w.ledger.can_start.return_value = budget
+        with mock.patch.object(factory, "gh_json", return_value=[pr("verdict:approved", merge="DIRTY")]), \
+                mock.patch.object(factory, "issue_view", return_value=issue()), \
+                mock.patch.object(factory, "push"), \
+                mock.patch.object(factory, "run_engine", return_value=("FACTORY-RESULT: ok x", hit)) as run:
+            return w.integrator(), run
+
+    def test_conflicts_use_the_given_engine_within_its_budget(self):
+        did, run = self.rebase()
+        self.assertTrue(did)
+        self.assertEqual(run.call_args.args[1], "claude")
+        did, run = self.rebase(budget=(False, "cap"))
+        self.assertFalse(did)
+        run.assert_not_called()
+
+    def test_usage_limit_during_a_rebase_does_not_send_the_card_back(self):
+        self.assertFalse(self.rebase(hit=True)[0])
+        self.board.move.assert_not_called()
+
+
 class LaneTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -194,6 +229,15 @@ class LaneTests(unittest.TestCase):
         with mock.patch.object(self.ap, "work", side_effect=[False, True]) as work:
             self.assertTrue(self.ap.engine_pass("claude"))
         self.assertEqual([x.args[0] for x in work.call_args_list], ["reviewer", "builder"])
+
+    def test_flow_keeps_off_the_local_model_and_triages_with_the_janitor(self):
+        with mock.patch.object(self.ap, "run", return_value=False) as run:
+            state = {}
+            self.ap.flow_pass(state)
+            self.ap.flow_pass(state)
+        calls = [x.args for x in run.call_args_list]
+        self.assertEqual(calls[0][-2:], ("--engine", "claude"))
+        self.assertEqual([x[1] for x in calls], ["work", "--triage", "janitor", "work"])
 
     def test_a_lane_survives_errors(self):
         calls = []

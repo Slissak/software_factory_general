@@ -56,6 +56,10 @@ class Planner:
         self.w = w
 
     def one_pass(self) -> bool:
+        why = factory.low_resources(self.w.cfg)
+        if why:
+            factory.log(f"not planning: {why}")
+            return False
         ok, why = self.w.ledger.can_start(self.w.engine)
         if not ok:
             factory.log(f"budget: {why}")
