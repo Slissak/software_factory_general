@@ -1265,7 +1265,8 @@ class Worker:
             self.board.move(iss["url"], "Needs Human", self.dry)
 
     # ---------- one-shot roles
-    def run_role(self, role: str, repo: str, issue: int | None, milestones: str) -> None:
+    def run_role(self, role: str, repo: str, issue: int | None, milestones: str) -> dict | None:
+        """Run one planning role. The slicer and verifier return what they did (see planning.py)."""
         iss = issue_view(repo, issue) if issue else {"number": 0, "title": role, "body": "", "url": None,
                                                      "comments": []}
         branch = f"f/{iss['number']}-{role}"
@@ -1318,9 +1319,8 @@ class Worker:
             if role == "verifier" and issue:
                 comment(repo, issue, f"### Verifier report\n\n{block(out, 'VERIFY') or summary}", dry=self.dry)
             raw = block(out, "ISSUES JSON")
-            if raw:
-                create_issues(self, repo, json.loads(raw), epic=issue)
-            return
+            created = create_issues(self, repo, json.loads(raw), epic=issue) if raw else []
+            return {"status": status, "summary": summary, "created": created, "hit_limit": hit}
         if role == "architect" and not decision:
             for m in re.finditer(r"===\s*DECISION:\s*(.+?)\s*===\s*\n(.*?)(?====\s*(?:DECISION:|END)|\Z)",
                                  out, re.S):
@@ -1349,7 +1349,7 @@ class Worker:
                 self.board.move(iss["url"], "Needs Human", self.dry)
 
 
-def create_issues(w: Worker, repo: str, specs: list[dict], epic: int | None) -> None:
+def create_issues(w: Worker, repo: str, specs: list[dict], epic: int | None) -> list[int]:
     key_to_num: dict[str, int] = {}
     existing_ms = {m["title"] for m in gh_json(["api", f"repos/{repo}/milestones?state=all&per_page=100"]) or []}
     total = 0
@@ -1392,6 +1392,7 @@ def create_issues(w: Worker, repo: str, specs: list[dict], epic: int | None) -> 
         total += int(s.get("points", 3))
     if epic:
         comment(repo, epic, f"factory-slice: created {len(key_to_num)} issues, {total} points.", dry=w.dry)
+    return list(key_to_num.values())
 
 
 # ----------------------------------------------------------------- janitor (Actions)

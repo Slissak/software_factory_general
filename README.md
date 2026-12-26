@@ -66,7 +66,8 @@ templates/   files copied into every product repo (AGENTS.md, issue/PR templates
 | Test integrity (no editing/skipping existing tests, no vacuous tests) | ✅ `templates/.github/scripts/test-integrity.sh`, run by `factory-gates` |
 | Janitor (stale claims, unblocking, reminders) | ✅ hourly Action in this repo |
 | Weekly metrics report, daily worker summaries | ⏳ described in docs; first tasks to build *with* the factory |
-| Auto-triggering planning roles from labels | ⏳ manual `run` for now — keeps humans in the loop at the start |
+| Splitting big cards, verifying milestones, slicing the next one | ✅ `factory/bin/planning.py`, run by the autopilot once the epic has `plan-approved` |
+| Auto-triggering intake, architect and planner | ⏳ manual `run` for now — keeps humans in the loop at the start |
 
 The script has been syntax- and unit-checked but not yet run against a live GitHub org. Its worktree, locking, push checks and the test-integrity gate have tests that use local git repos: `python3 -m unittest discover -s factory/tests`. Do your first run on a throwaway repo with the checklist in [howto 11](howto/11-first-live-run.md).
 

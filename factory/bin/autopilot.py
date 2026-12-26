@@ -8,7 +8,7 @@
 local-worker.sh covers the local model. This covers everything else, in parallel lanes:
   flow      integrator, triage, and the janitor every 30 min (GitHub's cron often runs it hours late)
   <engine>  one lane per subscription engine in worker.yml: reviews first, then builds,
-            within that engine's `pace` budget
+            within that engine's `pace` budget. When idle, claude plans ahead (planning.py)
 Each job is a separate process, so a `git pull` reaches the next job without a restart.
 Pause: touch ~/.factory/PAUSE (running jobs finish). Log: ~/.factory/logs/autopilot.log.
 """
@@ -139,7 +139,8 @@ class Autopilot:
     def engine_pass(self, engine: str) -> bool:
         mins = self.job_minutes(engine)
         return (self.work("reviewer", "--engine", engine, max_minutes=mins)
-                or self.work("builder", "--engine", engine, max_minutes=mins))
+                or self.work("builder", "--engine", engine, max_minutes=mins)
+                or (engine == "claude" and self.run("planning.py", "--engine", engine, max_minutes=mins)))
 
     def lane(self, name: str, one_pass, poll: int) -> None:
         while not self.stop.is_set():
