@@ -11,6 +11,7 @@ Usage:
   factory.py janitor                      # meant for GitHub Actions (hourly)
   factory.py status                       # show board counts and this worker's budget
   factory.py move --issue 34 --stage Blocked [--remove-label needs-human] [--comment TEXT]   # human helper
+  factory.py eval-reviewer --build-set | --engine local [--limit N] [--fresh] [--no-judge]    # see eval_reviewer.py
 
 Requires: python3 (3.9+), PyYAML, git, gh (logged in), and the engine CLIs you use.
 State lives in GitHub. Local files: ~/.factory/{worker.yml,ledger.jsonl,logs/,repos/,work/}.
@@ -1546,6 +1547,13 @@ def main() -> None:
     m.add_argument("--stage", default=None, help="board column, e.g. Blocked")
     m.add_argument("--remove-label", action="append", default=[])
     m.add_argument("--comment", default=None)
+    e = sub.add_parser("eval-reviewer", help="replay known-bug PRs through the reviewer (see eval_reviewer.py)")
+    e.add_argument("--product", default=None)
+    e.add_argument("--build-set", action="store_true", help="write evals/reviewer/<product>.jsonl from merged PRs")
+    e.add_argument("--engine", default=None)
+    e.add_argument("--limit", type=int, default=None)
+    e.add_argument("--fresh", action="store_true", help="ignore cached reviews")
+    e.add_argument("--no-judge", action="store_true", help="score by file/line only, no claude judge call")
     a = p.parse_args()
 
     def on_signal(signum, _frame):
@@ -1558,6 +1566,9 @@ def main() -> None:
         return janitor(cfg)
     if a.cmd == "status":
         return status(cfg, a.product)
+    if a.cmd == "eval-reviewer":
+        import eval_reviewer  # lives next to this file
+        return eval_reviewer.main(cfg, a)
     if a.cmd == "move":
         prods = cfg.products(a.product)
         if len(prods) > 1:
