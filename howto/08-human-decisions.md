@@ -11,7 +11,7 @@ Humans are the factory's architects and approvers. Everything you decide should 
 | Approve a high-risk PR | Read it, add `human-approved` (and a GitHub approval if you didn't author it) | PR labels |
 | Priorities | Reorder **Ready**/**Backlog**, add `priority:now` | Board |
 | Conventions | Write `convention: …` in a review comment; the Scribe adds it to `AGENTS.md` | `AGENTS.md` |
-| Unblock | Answer the question on a **Needs Human** card, remove `needs-human`, move it to Ready or Backlog | Issue thread |
+| Unblock | Comment `answer: <your answer>` on the **Needs Human** card; the janitor puts it back to work | Issue thread |
 
 ## Good decision comments
 ```

@@ -199,7 +199,7 @@ class Board:
     # Board reads go through GraphQL, whose 5,000/h budget is shared by every worker and the
     # operator on this GitHub login. One idle cycle runs three roles back to back; a short
     # on-disk cache lets them share one listing. Every board write drops it.
-    ITEMS_TTL_S = 90
+    ITEMS_TTL_S = 240
     META_TTL_S = 3600
 
     def _cache_path(self, kind: str) -> Path:
@@ -403,6 +403,66 @@ def release(cfg: Config, repo: str, number: int, nonce: str, note="", kind="issu
     comment(repo, number, f"factory-release: {cfg.worker_id} {iso(now())} {nonce} {note}".strip(), kind, dry)
     if kind == "issue" and not dry:
         sh(["gh", "issue", "edit", str(number), "-R", repo, "--remove-assignee", "@me"], check=False)
+
+
+def free_of_claims(cfg: Config, prod: dict, repo: str, number: int, comments: list[dict], kind="issue",
+                   dry=False) -> bool:
+    """True if nobody holds a live claim. A claim past the timeout belongs to a dead worker: release
+    it here, because the janitor only looks at In Progress cards (not at PRs, Backlog or Ready)."""
+    cur = current_claim(comments)
+    if not cur:
+        return True
+    limit = dt.timedelta(minutes=prod["claims"]["timeout_minutes"])
+    if not cur[2] or now() - parse_iso(cur[2]) <= limit:
+        return False
+    comment(repo, number, f"factory-release: janitor {iso(now())} - stale claim released", kind, dry)
+    return True
+
+
+BUILT_BY_RE = re.compile(r"^Built-by:\s*(\S+)", re.M)
+MAX_REVIEW_FAILURES = 2  # reviews without a usable verdict before an engine gives up on a PR
+
+
+def review_failures(comments: list[dict], engine: str) -> int:
+    """Failed reviews by this engine since the PR's last rework."""
+    n = 0
+    for c in comments:
+        if c["body"].startswith("Rework pushed by"):
+            n = 0
+        elif c["body"].startswith(f"factory-review-failed: {engine} "):
+            n += 1
+    return n
+
+
+MAX_ATTEMPTS = 4  # failures, script errors or handoffs on one card before a human is asked
+
+
+def attempts(comments: list[dict], prefix: str, allowed: set[str]) -> int:
+    """Comments starting with prefix since the last human answer, usage-limit handoffs excluded."""
+    n = 0
+    for c in comments:
+        if answers([c], allowed):
+            n = 0
+        elif c["body"].startswith(prefix) and "Usage limit reached" not in c["body"]:
+            n += 1
+    return n
+
+
+QUESTION_RE = re.compile(r"^(factory-blocked:|factory-rework:|Question for humans:)")
+ANSWER_RE = re.compile(r"^(answer|decision):", re.I)
+
+
+def answers(comments: list[dict], allowed: set[str]) -> list[str]:
+    """Comments a human wrote as `answer: ...` or `decision: ...`. Workers may share the human's
+    login, so the prefix (never written by a worker) is what tells them apart."""
+    return [c["body"] for c in comments if ANSWER_RE.match(c["body"])
+            and (not allowed or (c.get("author") or {}).get("login") in allowed)]
+
+
+def with_answers(iss: dict, allowed: set[str]) -> str:
+    """The issue body plus the humans' answers, so the next agent sees them."""
+    got = answers(iss.get("comments", []), allowed)
+    return (iss["body"] or "") + ("\n\n### Answers from the humans\n" + "\n\n".join(got) if got else "")
 
 
 def latest_marked_comment(comments: list[dict], marker: str) -> str:
@@ -820,7 +880,7 @@ class Worker:
                 continue
             if not eligible_builder(self.prod, self.engine, labels, it):
                 continue
-            if current_claim(iss["comments"]):
+            if not free_of_claims(self.cfg, self.prod, repo, num, iss["comments"], dry=self.dry):
                 continue
             ok, why = self.ledger.can_start(self.engine)
             if not ok:
@@ -844,7 +904,10 @@ class Worker:
                 else:
                     why = f"{self.cfg.worker_id} script error (not counted as a model failure): {e}"
                 comment(repo, num, f"factory-error: {why}", dry=self.dry)
-                self.board.move(iss["url"], "Ready", self.dry)
+                if "script error" in why:
+                    self._retry_or_ask(repo, iss, f"factory-error: {self.cfg.worker_id} script error", str(e))
+                else:
+                    self.board.move(iss["url"], "Ready", self.dry)
                 release(self.cfg, repo, num, nonce, "error", dry=self.dry)
                 if isinstance(e, Terminated):
                     raise
@@ -866,7 +929,7 @@ class Worker:
             feedback = texts[-1] if texts else ""
         prompt = fill(load_prompt("builder"), {
             "REPO": repo, "ISSUE_NUMBER": num, "ISSUE_TITLE": iss["title"],
-            "ISSUE_BODY": iss["body"], "BRANCH": branch, "WORKER_ID": self.cfg.worker_id,
+            "ISSUE_BODY": with_answers(iss, self.allowed), "BRANCH": branch, "WORKER_ID": self.cfg.worker_id,
             "ENGINE": self.engine, "HANDOFF_NOTES": handoff, "REVIEW_FEEDBACK": feedback})
         self.ledger.record(engine=self.engine, event="job", role="builder", issue=f"{repo}#{num}")
         out, hit = run_engine(self.cfg, self.engine, prompt, wt, job_name=f"build{num}", role="builder")
@@ -881,7 +944,8 @@ class Worker:
             body = f"{body}\n\nCloses #{num}\n\nBuilt-by: {self.engine}\nWorker: {self.cfg.worker_id}\n"
             if pr:
                 comment(repo, pr, f"Rework pushed by {self.engine}.\n\n{body}", kind="pr", dry=self.dry)
-                edit_labels(repo, pr, remove=["verdict:changes", "verdict:approved"], kind="pr", dry=self.dry)
+                edit_labels(repo, pr, remove=["verdict:changes", "verdict:approved", "needs-human"],
+                            kind="pr", dry=self.dry)
             elif not self.dry:
                 url = sh(["gh", "pr", "create", "-R", repo, "--head", branch,
                           "--base", self.prod.get("base_branch", "main"),
@@ -905,7 +969,10 @@ class Worker:
             notes = block(out, "HANDOFF") or ("Usage limit reached; branch pushed as-is." if hit else summary)
             comment(repo, num, f"factory-handoff: {self.engine} on {self.cfg.worker_id}\n"
                                f"Branch: `{branch}`\n\n{notes}", dry=self.dry)
-            self.board.move(iss["url"], "Ready", self.dry)
+            if hit:
+                self.board.move(iss["url"], "Ready", self.dry)
+            else:
+                self._retry_or_ask(repo, iss, "factory-handoff:", summary)
             release(self.cfg, repo, num, nonce, "handoff", dry=self.dry)
         else:  # failed, or "ok" without any commits
             if status == "ok":
@@ -922,8 +989,20 @@ class Worker:
                 edit_labels(repo, num, add=[f"engine:{to}"],
                             remove=[l for l in labels if l.startswith("engine:")], dry=self.dry)
                 comment(repo, num, f"Escalated to engine:{to} after {fails} local attempts.", dry=self.dry)
-            self.board.move(iss["url"], "Ready", self.dry)
+            self._retry_or_ask(repo, iss, f"factory-failed: {self.engine}", summary)
             release(self.cfg, repo, num, nonce, "failed", dry=self.dry)
+
+    def _retry_or_ask(self, repo: str, iss: dict, prefix: str, why: str) -> None:
+        """Back to Ready, or to a human once this keeps happening: unattended workers would
+        otherwise spend the whole usage budget on one hopeless card. iss predates this attempt."""
+        tries = attempts(iss["comments"], prefix, self.allowed) + 1
+        if tries < MAX_ATTEMPTS:
+            self.board.move(iss["url"], "Ready", self.dry)
+            return
+        comment(repo, iss["number"], f"factory-blocked: {tries} attempts did not finish this. Last: {why}\n\n"
+                f"Reply `answer: <guidance>` to try again. @{' @'.join(self.prod['humans'])}", dry=self.dry)
+        edit_labels(repo, iss["number"], add=["needs-human"], dry=self.dry)
+        self.board.move(iss["url"], "Needs Human", self.dry)
 
     def _pr_for_branch(self, repo: str, branch: str) -> int | None:
         prs = gh_json(["pr", "list", "-R", repo, "--head", branch, "--state", "open", "--json", "number"])
@@ -944,13 +1023,15 @@ class Worker:
                     continue
                 if labels & {"verdict:approved", "verdict:changes"}:
                     continue
-                built = re.search(r"^Built-by:\s*(\S+)", pr["body"] or "", re.M)
+                built = BUILT_BY_RE.search(pr["body"] or "")
                 if built and built.group(1) == self.engine:
                     continue
                 if label_value(labels, "risk", "medium") not in rule["risks"]:
                     continue
                 prv = gh_json(["pr", "view", str(pr["number"]), "-R", repo, "--json", "comments"])
-                if current_claim(prv["comments"]):
+                if review_failures(prv["comments"], self.engine) >= MAX_REVIEW_FAILURES:
+                    continue
+                if not free_of_claims(self.cfg, self.prod, repo, pr["number"], prv["comments"], "pr", self.dry):
                     continue
                 ok, why = self.ledger.can_start(self.engine)
                 if not ok:
@@ -991,7 +1072,7 @@ class Worker:
                 f.write("\n.factory-pr.diff\n")
         prompt = fill(load_prompt("reviewer"), {
             "REPO": repo, "PR_NUMBER": n, "PR_BODY": pr["body"], "PR_DIFF_PATH": diff_path,
-            "ISSUE_TITLE": iss["title"], "ISSUE_BODY": iss["body"], "ENGINE": self.engine})
+            "ISSUE_TITLE": iss["title"], "ISSUE_BODY": with_answers(iss, self.allowed), "ENGINE": self.engine})
         self.ledger.record(engine=self.engine, event="job", role="reviewer", pr=f"{repo}#{n}")
         out, hit = run_engine(self.cfg, self.engine, prompt, wt, read_only=True, job_name=f"review{n}", role="reviewer")
         if hit:
@@ -999,6 +1080,8 @@ class Worker:
         review = block(out, "REVIEW")
         if not review or "VERDICT:" not in review:
             log("no usable review produced; leaving PR for another reviewer")
+            if not hit:  # a usage limit says nothing about this PR
+                comment(repo, n, f"factory-review-failed: {self.engine} gave no usable verdict", "pr", self.dry)
             return
         approved = re.search(r"VERDICT:\s*approved", review, re.I) is not None
         body = f"{review}\n\n_Reviewed-by: {self.engine} on {self.cfg.worker_id}_"
@@ -1013,14 +1096,18 @@ class Worker:
             if approved:
                 self.board.move(iss["url"], "Merging", self.dry)
             else:
-                rounds = sum(1 for c in iss.get("comments", []) if c["body"].startswith("factory-rework")) + 1
-                comment(repo, iss["number"], f"factory-rework: round {rounds} (PR #{n})", dry=self.dry)
-                if rounds >= self.prod["limits"].get("max_rework_cycles", 3):
-                    edit_labels(repo, iss["number"], add=["needs-human"], dry=self.dry)
-                    self.board.move(iss["url"], "Needs Human", self.dry)
-                else:
-                    edit_labels(repo, iss["number"], add=["rework"], dry=self.dry)
-                    self.board.move(iss["url"], "Ready", self.dry)
+                self._send_back(repo, iss, n)
+
+    def _send_back(self, repo: str, iss: dict, n: int) -> None:
+        """Return a card to Ready for rework, or to a human after too many rounds."""
+        rounds = sum(1 for c in iss.get("comments", []) if c["body"].startswith("factory-rework")) + 1
+        comment(repo, iss["number"], f"factory-rework: round {rounds} (PR #{n})", dry=self.dry)
+        if rounds >= self.prod["limits"].get("max_rework_cycles", 3):
+            edit_labels(repo, iss["number"], add=["needs-human"], dry=self.dry)
+            self.board.move(iss["url"], "Needs Human", self.dry)
+        else:
+            edit_labels(repo, iss["number"], add=["rework"], dry=self.dry)
+            self.board.move(iss["url"], "Ready", self.dry)
 
     # ---------- integrator (rules, not a model)
     def integrator(self) -> bool:
@@ -1038,7 +1125,12 @@ class Worker:
                     continue
                 checks = pr.get("statusCheckRollup") or []
                 states = {(c.get("conclusion") or c.get("state") or "").upper() for c in checks}
-                if states & {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT"}:
+                red = states & {"FAILURE", "ERROR", "TIMED_OUT"}
+                if red and iss and not states & {"PENDING", "IN_PROGRESS", "QUEUED", ""}:
+                    self._ci_red(repo, pr, iss, checks)
+                    did = True
+                    continue
+                if red or "CANCELLED" in states:
                     continue
                 if states & {"PENDING", "IN_PROGRESS", "QUEUED", ""} and checks:
                     continue
@@ -1061,6 +1153,18 @@ class Worker:
                         self.board.move(iss["url"], "Done", self.dry)
                     return True  # one merge per pass
         return did
+
+    def _ci_red(self, repo: str, pr: dict, iss: dict, checks: list[dict]) -> None:
+        """An approved PR with failing CI goes back to a builder instead of waiting forever."""
+        bad = [f"{i}. blocker: CI check `{c.get('name') or c.get('context')}` fails → make it pass "
+               f"({c.get('detailsUrl') or c.get('targetUrl') or 'see the PR checks'})"
+               for i, c in enumerate((c for c in checks if (c.get("conclusion") or c.get("state") or "").upper()
+                                      in {"FAILURE", "ERROR", "TIMED_OUT"}), 1)]
+        n = pr["number"]
+        comment(repo, n, "VERDICT: changes\nSUMMARY: approved in review, but CI is red.\nFINDINGS:\n"
+                + "\n".join(bad), kind="pr", dry=self.dry)
+        edit_labels(repo, n, add=["verdict:changes"], remove=["verdict:approved"], kind="pr", dry=self.dry)
+        self._send_back(repo, iss, n)
 
     def _resolve_conflict(self, repo: str, pr: dict, iss: dict | None) -> None:
         engine = "local" if "local" in self.cfg.worker.get("engines", {}) else self.engine
@@ -1104,7 +1208,9 @@ class Worker:
             repo, num = c["repository"], c["number"]
             iss = issue_view(repo, num)
             labels = labels_of(iss)
-            if labels & {"type:epic", "needs-split", "needs-human"} or current_claim(iss["comments"]):
+            if labels & {"type:epic", "needs-split", "needs-human"}:
+                continue
+            if not free_of_claims(self.cfg, self.prod, repo, num, iss["comments"], dry=self.dry):
                 continue
             if self.dry:
                 log(f"dry-run: would groom {repo}#{num} with {self.engine}")
@@ -1123,7 +1229,7 @@ class Worker:
         num = iss["number"]
         wt = self.worktree(repo, f"groom-{num}", False)
         prompt = fill(load_prompt("groomer"), {"ISSUE_NUMBER": num, "ISSUE_TITLE": iss["title"],
-                                               "ISSUE_BODY": iss["body"]})
+                                               "ISSUE_BODY": with_answers(iss, self.allowed)})
         self.ledger.record(engine=self.engine, event="job", role="groomer", issue=f"{repo}#{num}")
         out, _ = run_engine(self.cfg, self.engine, prompt, wt, read_only=True, job_name=f"groom{num}", role="groomer")
         raw = block(out, "GROOM JSON")
@@ -1326,9 +1432,27 @@ def janitor_product(cfg: Config, prod: dict) -> None:
                 board.move(iss["url"], "Ready")
         elif stage in ("Needs Human",):
             iss = issue_view(repo, num)
+            if resume_answered(prod, board, iss):
+                continue
             last = max([parse_iso(cm["createdAt"]) for cm in iss["comments"]] or [now()])
             if now() - last > dt.timedelta(hours=24):
                 comment(repo, num, f"Reminder {humans}: this card is waiting for a human decision.")
+
+
+def resume_answered(prod: dict, board: Board, iss: dict) -> bool:
+    """Put a Needs Human card back to work once a human replied `answer: ...` to its question."""
+    if labels_of(iss) & {"type:decision", "type:epic"}:  # these need `run --role architect|planner`
+        return False
+    asked = [i for i, c in enumerate(iss["comments"]) if QUESTION_RE.match(c["body"])]
+    if not asked or not answers(iss["comments"][asked[-1] + 1:], set(prod.get("allowed_authors", []))):
+        return False
+    # The groomer asks before a card is ready to build, so its cards are groomed again.
+    groomed = iss["comments"][asked[-1]]["body"].startswith("Question for humans:")
+    edit_labels(prod["repo"], iss["number"], remove=["needs-human"],
+                add=["rework"] if iss["comments"][asked[-1]]["body"].startswith("factory-rework:") else [])
+    comment(prod["repo"], iss["number"], "Answer received; back to work.")
+    board.move(iss["url"], "Backlog" if groomed else "Ready")
+    return True
 
 
 def status(cfg: Config, product: str | None) -> None:
@@ -1359,6 +1483,7 @@ def main() -> None:
     g.add_argument("--loop", action="store_true")
     g.add_argument("--once", action="store_true")
     w.add_argument("--dry-run", action="store_true")
+    w.add_argument("--idle-exit", action="store_true", help="with --once: exit 3 if there was nothing to do")
     w.add_argument("--product", default=None, help="serve only this product (default: all)")
     r = sub.add_parser("run")
     r.add_argument("--role", required=True,
@@ -1425,6 +1550,8 @@ def main() -> None:
             log(f"error: {e}")
             did = False
         if not a.loop:
+            if a.idle_exit and not did:
+                raise SystemExit(3)
             break
         if not did:
             time.sleep(int(cfg.worker.get("poll_seconds", 300)))
