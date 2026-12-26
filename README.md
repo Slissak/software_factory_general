@@ -41,6 +41,7 @@ It is built to run on **subscriptions and local models, not shared API keys**: e
 9. [Add or change an agent](howto/09-add-or-change-an-agent.md)
 10. [Troubleshooting](howto/10-troubleshooting.md)
 11. [First live run on a trial repo](howto/11-first-live-run.md) — do this once before pointing workers at a real product
+12. [Run the factory unattended](howto/12-run-unattended.md)
 
 ## What's in the box
 
@@ -59,6 +60,7 @@ templates/   files copied into every product repo (AGENTS.md, issue/PR templates
 | Bootstrap repo, labels, board (one per product) | ✅ `factory/bin/bootstrap-github.sh` |
 | Claims, handoffs, pace limits, cooldown | ✅ `factory.py work` |
 | Builder, Reviewer, Integrator, Groomer loops | ✅ `factory.py work --role …` |
+| Reviews, builds and merges with nobody at the keyboard | ✅ `factory/bin/autopilot.py`, next to `local-worker.sh` |
 | Intake, Architect, Planner, Slicer, Verifier, Scribe | ✅ on demand: `factory.py run --role …` (humans trigger them) |
 | Quality gates + main-guard | ✅ `templates/.github/workflows/factory-gates.yml` |
 | Test integrity (no editing/skipping existing tests, no vacuous tests) | ✅ `templates/.github/scripts/test-integrity.sh`, run by `factory-gates` |
