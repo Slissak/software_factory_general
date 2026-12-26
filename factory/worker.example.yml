@@ -6,6 +6,7 @@ github_user: carol            # the gh login this machine uses
 factory_repo_path: ~/factory  # local clone of the factory repo (this kit)
 work_dir: ~/.factory          # worktrees, logs, ledger
 poll_seconds: 300             # how often --loop looks for work
+janitor_minutes: 60           # local-worker.sh also runs the janitor this often (0 = off)
 
 # Engines this machine offers. Remove the ones you don't have.
 engines:

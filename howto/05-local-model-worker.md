@@ -49,6 +49,8 @@ Running the builder and groomer at once shares the model; that's fine but each w
 ## 5. Keep it running (macOS)
 `factory/bin/local-worker.sh` is a supervisor for one model slot. It cycles reviewer → builder → groomer with `--once`, sleeps `poll_seconds` when idle, waits out network outages, restarts the LM Studio server and reloads the model if needed, kills a hung job after `timeout_minutes` + 15, and pauses (unloading the model) while `~/.factory/PAUSE_LOCAL` exists. Log: `~/.factory/logs/local-worker.log`.
 
+It also runs `factory.py janitor` every `janitor_minutes` (worker.yml, default 60; `0` turns it off), between jobs and not while paused. GitHub runs the hourly janitor Action only every few hours, so without this a stale claim can sit for most of a day. The Action stays on as a backup; running both is safe, because the janitor only acts on claims, blockers and reminders that are still due.
+
 Create `~/Library/LaunchAgents/com.factory.local-worker.plist` (replace YOU):
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>

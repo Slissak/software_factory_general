@@ -55,7 +55,7 @@ Engines are adapters: `claude` (subscription), `local` (Claude Code pointed at L
 
 ### 5. GitHub Actions (deterministic, no AI)
 - **factory-gates** – lint/test/build on every PR; checks the PR links an issue and stays under the size limit.
-- **janitor** – every hour, releases claims older than the timeout and moves the card back.
+- **janitor** – every hour, releases claims older than the timeout and moves the card back. Runs as an Action, and also from `local-worker.sh` on the local machine, because GitHub's schedule often fires only every few hours.
 - Optional board automations (GitHub's built-in project workflows) – e.g. closed issue → Done.
 
 No model credentials ever live in Actions. AI runs only on the humans' machines.
