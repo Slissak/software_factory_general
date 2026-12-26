@@ -30,7 +30,7 @@ engines:
     model: <exact-model-id>
     auth_token: lmstudio
     context_tokens: 262144     # the context length you loaded the model with (lms load -c)
-    max_turns_per_job: 60
+    max_turns_per_job: 90      # 60 was too few: a 2-point build ran out twice just before its PR
     timeout_minutes: 90
 ```
 `context_tokens` tells Claude Code the real window: it doesn't know local model ids and otherwise assumes 1M tokens, so auto-compact would fire too late. Load the model with `lms load <id> --context-length <n> --parallel 1 --gpu max` (one slot, so a request gets the whole window). Prefer an **MLX** build on Apple silicon and check it runs on the GPU: a model whose architecture the llama.cpp runtime doesn't fully support can fall back to the CPU and be ~15x slower.

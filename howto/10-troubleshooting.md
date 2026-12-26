@@ -16,6 +16,7 @@
 | Local model: tools don't work / edits fail | Model lacks tool calling or context too small | Use a tool-capable coding model, raise context length, update LM Studio |
 | Local model: very slow | Model too large for memory, or groomer + builder sharing | Smaller quant/model; run one local role at a time |
 | `no FACTORY-RESULT line` | Engine hit turn limit, crashed, or ignored format | Check `~/.factory/logs/…`; raise `max_turns_per_job` or simplify the task |
+| Local builds run out of turns while shortening files, or drop tests | A line limit written into the card | Take the limit out of the card; CI's 400 lines is the real one (`agents/builder.md`) |
 | Many handoffs from a subscription engine | Turn budget too small for the task size | Slice smaller, or raise `max_turns_per_job` a little |
 | "cooling down after usage limit" | Subscription limit hit | Wait; lower `max_jobs_per_window` so it happens less |
 | Reviewer approves its own engine's work | PR body missing `Built-by:` line | Builder PRs always add it; for human PRs add it manually |

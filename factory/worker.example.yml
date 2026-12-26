@@ -16,7 +16,7 @@ engines:
     base_url: http://localhost:1234     # LM Studio server (>= 0.4.1, Anthropic-compatible)
     model: qwen3-coder-30b              # EXACT model id shown in LM Studio
     auth_token: lmstudio                # any non-empty value unless LM Studio auth is on
-    max_turns_per_job: 60
+    max_turns_per_job: 90
     timeout_minutes: 90                 # hard stop for one job; the local-worker watchdog allows this + 15
     pace: {max_jobs_per_window: 999, window_hours: 5, max_jobs_per_week: 9999, cooldown_minutes_on_limit: 5}
 
