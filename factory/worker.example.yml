@@ -42,3 +42,10 @@ disallowed_tools: "Bash(git push *),Bash(rm -rf *),Bash(curl *),Bash(wget *)"
 review_tools: >-
   Read,Glob,Grep,Bash(git diff *),Bash(git log *),Bash(make test *),Bash(npm test *),
   Bash(pytest *),Bash(python -m pytest *)
+
+# Local clean-up (factory.py cleanup [--dry-run] runs it by hand). Workers run it at start,
+# at most every cleanup_hours; 0 turns it off. It removes worktrees left by jobs that died
+# (only when no job holds the branch) and saved unpushed work older than saved_refs_keep_days.
+cleanup_hours: 6
+stale_worktree_hours: 6
+saved_refs_keep_days: 14

@@ -586,6 +586,109 @@ def _clear_stale_worktrees(base: Path, branch: str, base_branch: str) -> None:
             _remove_worktree(base, path, branch, base_branch)
 
 
+# ----------------------------------------------------------------- local clean-up
+# Jobs remove their own worktrees, but a job killed with SIGKILL, or a machine that lost
+# power, leaves its worktree behind; a branch that is never worked on again (a merged PR)
+# keeps it forever. Work that was never pushed is kept under refs/factory/saved/, which
+# also only grows. prune_local_state() clears both, and never touches a branch whose lock
+# is held, so a running job or a still-running engine of a dead one is safe.
+
+SAVED_REF_TS = re.compile(r"/(\d{4}-\d{2}-\d{2}T\d{6}Z)-[0-9a-f]+$")
+
+
+def _branch_lock_free(cfg: Config, clone: str, branch: str) -> int | None:
+    """Take a branch's job lock without waiting. Returns the fd (caller closes it), or None if busy."""
+    lock = cfg.work_dir / "locks" / f"{clone}__{branch.replace('/', '_')}.lock"
+    if not lock.exists():
+        return os.open(os.devnull, os.O_RDONLY)  # nobody has ever locked it
+    fd = os.open(lock, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BlockingIOError:
+        os.close(fd)
+        return None
+
+
+def prune_local_state(cfg: Config, dry: bool = False) -> list[str]:
+    """Remove leftover job worktrees and old saved refs. Returns what was (or would be) done."""
+    done: list[str] = []
+    keep_days = float(cfg.worker.get("saved_refs_keep_days", 14))
+    stale_h = float(cfg.worker.get("stale_worktree_hours", 6))
+    base_branch = cfg.shared.get("base_branch", "main")
+    work = (cfg.work_dir / "work").resolve()
+    registered: set[Path] = set()
+    for clone_dir in sorted(p for p in (cfg.work_dir / "repos").iterdir() if (p / ".git").exists()):
+        clone = clone_dir.name
+        with repo_lock(cfg, clone):  # repo_lock keys on the clone's folder name
+            if not dry:
+                sh(["git", "worktree", "prune"], cwd=clone_dir, check=False)
+            path, branch = None, None
+            entries = []
+            for line in sh(["git", "worktree", "list", "--porcelain"], cwd=clone_dir).splitlines() + [""]:
+                if line.startswith("worktree "):
+                    path, branch = Path(line[len("worktree "):]).resolve(), None
+                elif line.startswith("branch refs/heads/"):
+                    branch = line[len("branch refs/heads/"):]
+                elif not line and path:
+                    entries.append((path, branch))
+                    path = None
+            for wt, branch in entries:
+                registered.add(wt)
+                if wt == clone_dir.resolve() or work not in wt.parents or not branch:
+                    continue
+                try:
+                    age_h = (time.time() - wt.stat().st_mtime) / 3600
+                except FileNotFoundError:
+                    continue
+                if age_h < stale_h:
+                    continue
+                fd = _branch_lock_free(cfg, clone, branch)
+                if fd is None:
+                    continue  # a job, or an engine that outlived its worker, is still on it
+                try:
+                    done.append(f"remove leftover worktree {wt} ({branch}, {age_h:.0f} h old)")
+                    if not dry:
+                        _remove_worktree(clone_dir, wt, branch, base_branch)
+                finally:
+                    os.close(fd)
+            cutoff = now() - dt.timedelta(days=keep_days)
+            for ref in sh(["git", "for-each-ref", "--format=%(refname)", "refs/factory/saved/"],
+                          cwd=clone_dir).split():
+                m = SAVED_REF_TS.search(ref)
+                if not m or dt.datetime.strptime(m.group(1), "%Y-%m-%dT%H%M%SZ").replace(tzinfo=UTC) > cutoff:
+                    continue
+                done.append(f"delete saved ref {clone}:{ref}")
+                if not dry:
+                    sh(["git", "update-ref", "-d", ref], cwd=clone_dir)
+    # folders in work/ that no clone knows about (a crash between mkdir and worktree add, say)
+    if work.exists():
+        for d in work.iterdir():
+            if d.resolve() in registered or not d.is_dir():
+                continue
+            if (time.time() - d.stat().st_mtime) / 3600 < stale_h:
+                continue
+            done.append(f"remove unregistered folder {d}")
+            if not dry:
+                shutil.rmtree(d, ignore_errors=True)
+    for line in done:
+        log(("would " if dry else "") + line)
+    return done
+
+
+def prune_if_due(cfg: Config) -> None:
+    """Run prune_local_state at most every cleanup_hours (default 6); never fail a worker over it."""
+    stamp = cfg.work_dir / "last-cleanup"
+    every = float(cfg.worker.get("cleanup_hours", 6))
+    if every <= 0 or (stamp.exists() and time.time() - stamp.stat().st_mtime < every * 3600):
+        return
+    try:
+        prune_local_state(cfg)
+    except Exception as e:
+        log(f"clean-up skipped: {e}")
+    stamp.touch()
+
+
 def remote_branch_exists(cfg: Config, repo: str, branch: str) -> bool:
     with repo_lock(cfg, repo):
         base = repo_clone(cfg, repo)
@@ -1369,6 +1472,8 @@ def main() -> None:
     r.add_argument("--milestones", default="")
     r.add_argument("--dry-run", action="store_true")
     sub.add_parser("janitor")
+    c = sub.add_parser("cleanup", help="remove leftover job worktrees and old saved refs on this machine")
+    c.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--product", default=None)
     m = sub.add_parser("move", help="human helper: move a card, drop a label, add a comment")
@@ -1387,6 +1492,9 @@ def main() -> None:
     cfg = Config(a.worker_config)
     if a.cmd == "janitor":
         return janitor(cfg)
+    if a.cmd == "cleanup":
+        prune_local_state(cfg, dry=a.dry_run) or log("nothing to clean up")
+        return
     if a.cmd == "status":
         return status(cfg, a.product)
     if a.cmd == "move":
@@ -1414,6 +1522,8 @@ def main() -> None:
         raise SystemExit("--engine is required for this role")
     if a.engine:
         cfg.engine(a.engine)  # validate
+    if not a.dry_run:
+        prune_if_due(cfg)  # leftover worktrees and old saved refs, at most every cleanup_hours
     wk = Worker(cfg, a.engine, a.dry_run, a.product)
     sh(["git", "pull", "--ff-only"], cwd=FACTORY_ROOT, check=False)  # pick up prompt changes
     while True:

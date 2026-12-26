@@ -10,6 +10,7 @@
 | `factory-error: … another job on this machine is still on this branch` | Two jobs on one machine wanted the same branch (e.g. a rework while a rebase runs, or an engine still alive after its worker died) | Nothing to do: the second job released the card and a later pass picks it up. If it repeats, look for a leftover engine process (`ps`) |
 | `refusing to push: worktree is on '…'` / `HEAD no longer contains …` | The engine switched branches or reset history in its worktree | Nothing was pushed. The work is kept under `refs/factory/saved/<branch>/…`; check the engine log, and tighten the engine's tool rules if it ran git commands it shouldn't |
 | Push rejected: `stale info` | Someone else pushed to the branch while the job ran | Nothing was overwritten. The card goes back to Ready and the next job starts from the new remote branch |
+| `~/.factory/work` keeps growing | Leftover worktrees whose branch is still locked (an engine outlived its worker), or clean-up turned off | `python3 factory/bin/factory.py cleanup --dry-run` shows what it would remove; `pgrep -fl claude` finds a leftover engine. Check `cleanup_hours` isn't 0 |
 | Card stuck In Progress | Worker died | Wait for Janitor (timeout) or comment `factory-release: janitor <time> manual` and move to Ready |
 | Local model: "model not found" | Wrong model id | Copy the exact id from LM Studio into `worker.yml` |
 | Local model: tools don't work / edits fail | Model lacks tool calling or context too small | Use a tool-capable coding model, raise context length, update LM Studio |
