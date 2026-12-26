@@ -62,6 +62,7 @@ class PassTests(unittest.TestCase):
                          "comment": lambda repo, n, body, *a, **k: self.said.append((n, body)),
                          "edit_labels": lambda repo, n, add=(), remove=(), **k:
                          self.labels.append((n, list(add), list(remove))),
+                         "low_resources": lambda cfg: None,
                          "issue_view": lambda repo, n: {"number": n, "title": "Big", "body": "b", "url": f"u{n}",
                                                         "comments": self.comments, "labels": []},
                          "try_claim": lambda *a, **k: "n1", "release": mock.Mock()}.items():

@@ -16,7 +16,7 @@ It runs these lanes in parallel, next to the local worker:
 
 | Lane | What it does |
 |---|---|
-| flow | Merges approved PRs, flags PRs only you can move, runs the janitor every 30 minutes |
+| flow | Merges approved PRs (conflicts go to a subscription engine, not the busy local model). Every 30 minutes: flags PRs only you can move and runs the janitor |
 | claude (and codex, if in `worker.yml`) | Reviews first, then builds, within that engine's `pace`. When there is neither, claude plans ahead (section 4) |
 
 - **Pause:** `touch ~/.factory/PAUSE` (running jobs finish). Resume: delete the file.
