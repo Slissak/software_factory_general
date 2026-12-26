@@ -506,6 +506,44 @@ class Ledger:
         return True, ""
 
 
+# ----------------------------------------------------------------- machine health
+def low_resources(cfg: Config) -> str | None:
+    """Why this machine should not start an engine job now, or None if it is fine."""
+    floor = float(cfg.worker.get("min_free_disk_gb", 20))
+    free = shutil.disk_usage(cfg.work_dir).free / 1e9
+    if free < floor:
+        return f"only {free:.0f} GB disk free (min_free_disk_gb: {floor:g})"
+    if sys.platform == "darwin":
+        try:  # 1 normal, 2 warning, 4 critical. A loaded local model often causes a warning.
+            level = sh(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=10).strip()
+        except Exception:  # an unreadable gauge must not stop the factory
+            return None
+        if level == "4":
+            return "macOS reports critical memory pressure"
+    return None
+
+
+JOB_LOG_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d{6}Z_[^_]+_.+\.log$")
+
+
+def clean_logs(cfg: Config) -> int:
+    """Delete engine job logs older than log_retention_days (0 keeps them all). Service logs stay."""
+    days = float(cfg.worker.get("log_retention_days", 30))
+    if days <= 0:
+        return 0
+    old, n = time.time() - days * 86400, 0
+    for p in (cfg.work_dir / "logs").iterdir():
+        try:
+            if JOB_LOG_RE.match(p.name) and p.stat().st_mtime < old:
+                p.unlink()
+                n += 1
+        except FileNotFoundError:  # another worker got there first
+            pass
+    if n:
+        log(f"deleted {n} job logs older than {days:g} days")
+    return n
+
+
 # ----------------------------------------------------------------- git worktrees
 # Several worker processes can run on one machine and share one clone per repo.
 # Each job gets its own worktree folder and holds a lock on its branch for the whole
@@ -846,6 +884,10 @@ class Worker:
 
     def run(self, role: str) -> bool:
         """One pass of a role over every product this worker serves; True if it did work."""
+        why = None if role == "integrator" else low_resources(self.cfg)  # merging rarely needs an engine
+        if why:
+            log(f"not starting a {role} job: {why}")
+            return False
         for b in self.boards:
             self.use(b)
             log(f"[{self.prod['name']}] {role}")
@@ -1470,6 +1512,7 @@ def status(cfg: Config, product: str | None) -> None:
     for eng in cfg.worker.get("engines", {}):
         ok, why = led.can_start(eng)
         print(f"engine {eng:7} {'ready' if ok else why}")
+    print(f"machine        {low_resources(cfg) or 'ok'}")
 
 
 # ----------------------------------------------------------------- main
@@ -1542,6 +1585,8 @@ def main() -> None:
         cfg.engine(a.engine)  # validate
     wk = Worker(cfg, a.engine, a.dry_run, a.product)
     sh(["git", "pull", "--ff-only"], cwd=FACTORY_ROOT, check=False)  # pick up prompt changes
+    if not a.dry_run:
+        clean_logs(cfg)
     while True:
         try:
             did = wk.run(a.role)

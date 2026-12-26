@@ -38,10 +38,14 @@ python3 factory/bin/factory.py work --role builder --engine local --once --dry-r
 |---|---|
 | `~/.factory/worker.yml` | this machine's settings |
 | `~/.factory/ledger.jsonl` | jobs and limit events per engine (for pace limits) |
-| `~/.factory/logs/` | full engine output per job — delete older than 30 days |
+| `~/.factory/logs/` | full engine output per job; workers delete those older than `log_retention_days` (default 30) |
 | `~/.factory/repos/` | one clone per product repo |
 | `~/.factory/work/` | one git worktree per running job, removed when the job ends |
 | `~/.factory/locks/` | one lock file per branch, held while a job works on it (empty files; safe to leave) |
 | `refs/factory/saved/…` in `~/.factory/repos/<repo>` | unpushed work kept from removed worktrees — `git for-each-ref refs/factory/saved/` to list, `git update-ref -d <ref>` to drop |
 
-Clean-up (weekly cron): `find ~/.factory/logs -mtime +30 -delete`.
+## 7. Keep an always-on Mac healthy
+- **Low disk or memory:** below `min_free_disk_gb` (default 20), or when macOS reports critical memory pressure, workers start no builds, reviews or grooming. Merges continue. `factory.py status` shows the reason on its `machine` line.
+- **Spotlight:** System Settings → Spotlight → Search Privacy: add `~/factory`, `~/.factory` and `~/.claude` (Cmd+Shift+. shows hidden folders). Every job creates a fresh checkout that would otherwise be indexed.
+- **iCloud:** keep these folders out of Desktop and Documents if iCloud syncs them.
+- **Don't clean up by folder age.** A folder's date doesn't change when files deeper inside it do, so deleting "old" folders in `~/.factory/work` can hit a running job. The worker clears its own leftovers.

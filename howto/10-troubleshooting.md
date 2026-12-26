@@ -6,6 +6,7 @@
 | `several products in factory.yml: pass --product NAME` | `run` needs to know which product | Add `--product <name>` |
 | `project has no field 'Stage'` | Board not bootstrapped | Rerun `bootstrap-github.sh … --project-number N` |
 | Worker finds nothing to do but Ready has cards | Engine/points/risk don't match routing, or issue author not in `allowed_authors` | Check labels on the card and `routing.builder.<engine>` in `factory.yml` |
+| `not starting a … job: only … GB disk free` or `critical memory pressure` | The machine is low on resources ([howto 02](02-worker-machine-setup.md#7-keep-an-always-on-mac-healthy)) | Free disk space, or load a smaller local model. Work resumes by itself |
 | Two workers on the same card | Clock skew or a manual claim | Claims resolve to the earliest; the loser releases. If both ran, close the duplicate PR |
 | `factory-error: … another job on this machine is still on this branch` | Two jobs on one machine wanted the same branch (e.g. a rework while a rebase runs, or an engine still alive after its worker died) | Nothing to do: the second job released the card and a later pass picks it up. If it repeats, look for a leftover engine process (`ps`) |
 | `refusing to push: worktree is on '…'` / `HEAD no longer contains …` | The engine switched branches or reset history in its worktree | Nothing was pushed. The work is kept under `refs/factory/saved/<branch>/…`; check the engine log, and tighten the engine's tool rules if it ran git commands it shouldn't |
