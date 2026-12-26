@@ -51,6 +51,8 @@ When claude has nothing to review or build, `factory/bin/planning.py` does the f
 2. **Verify:** once every issue of a milestone is closed, the Verifier runs its acceptance test. Failures become bugs, which are fixed before it is verified again.
 3. **Slice:** once a milestone is verified, the next one in `docs/plan.md` is sliced into Backlog.
 
+Milestones are taken in plan order. To skip verifying one you already accepted, comment `milestone-verified: M1` on the epic.
+
 You stay in control: 2 and 3 only run for a single epic with your `plan-approved` label. Add `replan` to the epic to stop them. After 3 failed tries, or when the plan is finished, the epic asks you. To see the next step without doing it: `python3 factory/bin/planning.py --engine claude --dry-run`.
 
 The plan needs milestones written as `| M1 | name | …` rows or `### M1 name` headings.
