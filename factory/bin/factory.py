@@ -1391,16 +1391,40 @@ class Worker:
                 self.board.move(iss["url"], "Needs Human", self.dry)
 
 
+def blockers_first(specs: list[dict]) -> list[dict]:
+    """Order new cards so each one comes after the cards it is blocked by.
+
+    create_issues() can only link to cards that already have a number, so a card listed before
+    its blocker would lose that link. The given order is kept wherever possible; cards in a
+    dependency loop keep their order at the end, with a warning.
+    """
+    keys = {s.get("key") for s in specs if s.get("key")}
+    waiting, ordered, done = list(specs), [], set()
+    while waiting:
+        ready = next((s for s in waiting
+                      if all(k in done or k not in keys for k in s.get("blocked_by") or [])), None)
+        if ready is None:
+            log(f"dependency loop between new cards {[s.get('key') for s in waiting]}; check their blocked-by links")
+            return ordered + waiting
+        waiting.remove(ready)
+        ordered.append(ready)
+        done.add(ready.get("key"))
+    return ordered
+
+
 def create_issues(w: Worker, repo: str, specs: list[dict], epic: int | None) -> list[int]:
     key_to_num: dict[str, int] = {}
     existing_ms = {m["title"] for m in gh_json(["api", f"repos/{repo}/milestones?state=all&per_page=100"]) or []}
     total = 0
-    for s in specs:
+    for s in blockers_first(specs):
         ms = s.get("milestone")
         if ms and ms not in existing_ms and not w.dry:
             sh(["gh", "api", f"repos/{repo}/milestones", "-f", f"title={ms}"], check=False)
             existing_ms.add(ms)
-        blocked = [f"#{key_to_num[k]}" for k in s.get("blocked_by", []) if k in key_to_num]
+        blocked = [f"#{key_to_num[k]}" for k in s.get("blocked_by") or [] if k in key_to_num]
+        unknown = [k for k in s.get("blocked_by") or [] if k not in key_to_num]
+        if unknown and not w.dry:
+            log(f"{s.get('key') or s.get('title')}: no card for blocked_by {unknown}; link left out")
         body = "\n".join([
             f"**Goal:** {s.get('goal', '')}", "",
             "### Acceptance criteria", *[f"- [ ] {a}" for a in s.get("acceptance", [])], "",
