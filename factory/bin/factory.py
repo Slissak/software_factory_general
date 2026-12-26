@@ -1129,9 +1129,14 @@ class Worker:
         body = f"{review}\n\n_Reviewed-by: {self.engine} on {self.cfg.worker_id}_"
         me = self.cfg.worker.get("github_user")
         own = pr["author"]["login"] == me
+        # A person or the operator may have merged or closed the PR while the engine was reading it.
+        still_open = gh_json(["pr", "view", str(n), "-R", repo, "--json", "state"])["state"] == "OPEN"
         if not self.dry:
-            flag = "--comment" if own else ("--approve" if approved else "--request-changes")
+            flag = "--comment" if own or not still_open else ("--approve" if approved else "--request-changes")
             sh(["gh", "pr", "review", str(n), "-R", repo, flag, "--body-file", "-"], input_text=body)
+        if not still_open:
+            log(f"PR #{n} was merged or closed during the review; posted the review, card left alone")
+            return
         verdict = "verdict:approved" if approved else "verdict:changes"
         edit_labels(repo, n, add=[verdict], kind="pr", dry=self.dry)
         if iss.get("url"):
