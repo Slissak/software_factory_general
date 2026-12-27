@@ -696,9 +696,20 @@ def _clear_stale_worktrees(base: Path, branch: str, base_branch: str) -> None:
 SAVED_REF_TS = re.compile(r"/(\d{4}-\d{2}-\d{2}T\d{6}Z)-[0-9a-f]+$")
 
 
+def job_lock_path(cfg: Config, clone: str, key: str) -> Path:
+    """The lock a job holds while it uses a worktree: key is its branch, or detached_key() for a
+    detached worktree. Same naming as job_worktree()."""
+    return cfg.work_dir / "locks" / f"{clone}__{key.replace('/', '_')}.lock"
+
+
+def detached_key(wt: Path) -> str:
+    """Lock key for a worktree with no branch (the reviewer eval checks out old commits detached)."""
+    return f"detached-{wt.name}"
+
+
 def _branch_lock_free(cfg: Config, clone: str, branch: str) -> int | None:
     """Take a branch's job lock without waiting. Returns the fd (caller closes it), or None if busy."""
-    lock = cfg.work_dir / "locks" / f"{clone}__{branch.replace('/', '_')}.lock"
+    lock = job_lock_path(cfg, clone, branch)
     if not lock.exists():
         return os.open(os.devnull, os.O_RDONLY)  # nobody has ever locked it
     fd = os.open(lock, os.O_RDWR)
@@ -735,7 +746,7 @@ def prune_local_state(cfg: Config, dry: bool = False) -> list[str]:
                     path = None
             for wt, branch in entries:
                 registered.add(wt)
-                if wt == clone_dir.resolve() or work not in wt.parents or not branch:
+                if wt == clone_dir.resolve() or work not in wt.parents:
                     continue
                 try:
                     age_h = (time.time() - wt.stat().st_mtime) / 3600
@@ -743,13 +754,18 @@ def prune_local_state(cfg: Config, dry: bool = False) -> list[str]:
                     continue
                 if age_h < stale_h:
                     continue
-                fd = _branch_lock_free(cfg, clone, branch)
+                fd = _branch_lock_free(cfg, clone, branch or detached_key(wt))
                 if fd is None:
                     continue  # a job, or an engine that outlived its worker, is still on it
                 try:
-                    done.append(f"remove leftover worktree {wt} ({branch}, {age_h:.0f} h old)")
-                    if not dry:
+                    done.append(f"remove leftover worktree {wt} ({branch or 'detached'}, {age_h:.0f} h old)")
+                    if dry:
+                        pass
+                    elif branch:
                         _remove_worktree(clone_dir, wt, branch, base_branch)
+                    else:  # no branch to save work on; detached worktrees hold only disposable files
+                        sh(["git", "worktree", "remove", "--force", str(wt)], cwd=clone_dir, check=False)
+                        job_lock_path(cfg, clone, detached_key(wt)).unlink(missing_ok=True)
                 finally:
                     os.close(fd)
             cutoff = now() - dt.timedelta(days=keep_days)

@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import fcntl
 import json
+import os
 import re
 import secrets
 from pathlib import Path
@@ -156,18 +158,30 @@ def score_judge(cfg, bugs: list[dict], findings: list[dict], cwd: Path, ledger) 
 # ----------------------------------------------------------------- running
 @contextlib.contextmanager
 def case_worktree(cfg, repo: str, pr: int, sha: str):
-    """A detached worktree at `sha` (fetched through the PR's head ref), removed afterwards."""
-    with F.repo_lock(cfg, repo):
-        base = F.repo_clone(cfg, repo)
-        F.sh(["git", "fetch", "-q", "origin", f"pull/{pr}/head"], cwd=base, check=False)
-        F.sh(["git", "fetch", "-q", "origin", sha], cwd=base, check=False)
-        wt = cfg.work_dir / "work" / f"eval-{repo.replace('/', '__')}-{pr}-{secrets.token_hex(3)}"
-        F.sh(["git", "worktree", "add", "-q", "--detach", str(wt), sha], cwd=base)
+    """A detached worktree at `sha` (fetched through the PR's head ref), removed afterwards.
+
+    Holds the worktree's job lock while in use, so `factory.py cleanup` removes it only if a
+    crashed run left it behind."""
+    clone = repo.replace("/", "__")
+    wt = cfg.work_dir / "work" / f"eval-{clone}-{pr}-{secrets.token_hex(3)}"
+    lock = F.job_lock_path(cfg, clone, F.detached_key(wt))
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # the name is new, so this never waits
     try:
-        yield wt, base
-    finally:
         with F.repo_lock(cfg, repo):
-            F.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=base, check=False)
+            base = F.repo_clone(cfg, repo)
+            F.sh(["git", "fetch", "-q", "origin", f"pull/{pr}/head"], cwd=base, check=False)
+            F.sh(["git", "fetch", "-q", "origin", sha], cwd=base, check=False)
+            F.sh(["git", "worktree", "add", "-q", "--detach", str(wt), sha], cwd=base)
+        try:
+            yield wt, base
+        finally:
+            with F.repo_lock(cfg, repo):
+                F.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=base, check=False)
+    finally:
+        lock.unlink(missing_ok=True)
+        os.close(fd)
 
 
 def review_case(cfg, prod: dict, engine: str, case: dict, ledger, fresh: bool) -> str:

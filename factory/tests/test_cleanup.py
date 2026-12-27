@@ -102,6 +102,40 @@ class CleanupTests(unittest.TestCase):
             factory.prune_local_state(self.cfg)
             self.assertTrue(wt.exists())
 
+    def detached(self, age=OLD) -> Path:
+        """A worktree as a crashed reviewer-eval run leaves it: detached, with an untracked file."""
+        wt = self.cfg.work_dir / "work" / "eval-acme__app-49-dead01"
+        git(self.base, "worktree", "add", "-q", "--detach", str(wt), "origin/main")
+        (wt / ".factory-pr.diff").write_text("diff\n")
+        os.utime(wt, (age, age))
+        return wt
+
+    def test_old_detached_worktree_is_removed_without_saving(self):
+        wt = self.detached()
+        done = factory.prune_local_state(self.cfg)
+        self.assertFalse(wt.exists())
+        self.assertTrue(any("detached" in d for d in done))
+        self.assertEqual(self.saved_refs(), [])  # nothing to save on a detached checkout
+        self.assertNotIn(str(wt), git(self.base, "worktree", "list"))
+
+    def test_detached_worktree_whose_lock_is_held_is_left_alone(self):
+        import fcntl
+        wt = self.detached()
+        lock = factory.job_lock_path(self.cfg, "acme__app", factory.detached_key(wt))
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            factory.prune_local_state(self.cfg)
+        finally:
+            os.close(fd)
+        self.assertTrue(wt.exists())
+
+    def test_young_detached_worktree_is_left_alone(self):
+        wt = self.detached(age=time.time())
+        factory.prune_local_state(self.cfg)
+        self.assertTrue(wt.exists())
+
     def test_old_saved_refs_go_recent_ones_stay(self):
         head = git(self.base, "rev-parse", "HEAD")
         old = "refs/factory/saved/f/1-x/2026-01-01T000000Z-aaaaaaaa"
