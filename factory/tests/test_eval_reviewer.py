@@ -202,6 +202,7 @@ class GitTests(unittest.TestCase):
                 self.assertNotIn("later", seen["diff"])  # main's later commits are not in the PR diff
                 self.assertTrue(seen["read_only"])
                 self.assertEqual(list((work / "work").iterdir()), [])  # worktree removed
+                self.assertEqual(list((work / "locks").glob("*detached-eval-*")), [])  # its lock too
                 ledger.record.assert_called_once()
 
 
