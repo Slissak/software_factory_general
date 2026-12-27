@@ -39,9 +39,11 @@ class PureTests(unittest.TestCase):
         self.assertEqual(step([]), ("slice", "M0"))
         self.assertEqual(step(["M0 Skeleton"]), ("verify", "M0"))
         self.assertEqual(step(["M0 Skeleton"], "factory-verified: M0"), ("slice", "M1"))
-        self.assertEqual(step([], "factory-sliced: M1"), ("verify", "M1"))
+        self.assertEqual(step([], "factory-verified: M0", "factory-sliced: M1"), ("verify", "M1"))
+        self.assertEqual(step(["M0 a", "M2 b"], "factory-verified: M0", "milestone-verified: M2"), ("slice", "M1"),
+                         "a milestone sliced out of order must not hide the one before it")
         self.assertEqual(step(["M10 Later"]), ("slice", "M0"), "M10 is not M1")
-        self.assertIsNone(step(["M2 More"], "factory-verified: M2"))
+        self.assertIsNone(step([], *(f"factory-verified: M{i}" for i in range(3))))
 
 
 class PassTests(unittest.TestCase):
@@ -62,6 +64,7 @@ class PassTests(unittest.TestCase):
                          "comment": lambda repo, n, body, *a, **k: self.said.append((n, body)),
                          "edit_labels": lambda repo, n, add=(), remove=(), **k:
                          self.labels.append((n, list(add), list(remove))),
+                         "low_resources": lambda cfg: None,
                          "issue_view": lambda repo, n: {"number": n, "title": "Big", "body": "b", "url": f"u{n}",
                                                         "comments": self.comments, "labels": []},
                          "try_claim": lambda *a, **k: "n1", "release": mock.Mock()}.items():

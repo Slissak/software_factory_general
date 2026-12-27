@@ -6,7 +6,7 @@
   autopilot.py --triage        # one pass: flag PRs that only a human can move
 
 local-worker.sh covers the local model. This covers everything else, in parallel lanes:
-  flow      integrator, triage, and the janitor every 30 min (GitHub's cron often runs it hours late)
+  flow      integrator; triage and the janitor every 30 min (GitHub's cron often runs it hours late)
   <engine>  one lane per subscription engine in worker.yml: reviews first, then builds,
             within that engine's `pace` budget. When idle, claude plans ahead (planning.py)
 Each job is a separate process, so a `git pull` reaches the next job without a restart.
@@ -124,10 +124,12 @@ class Autopilot:
                         max_minutes=max_minutes)
 
     def flow_pass(self, state: dict) -> bool:
-        # The integrator may run the local engine to resolve a conflict: give it a full job's time.
-        did = self.work("integrator", max_minutes=self.job_minutes("local"))
-        self.run("autopilot.py", "--triage")
+        # Conflicts go to a subscription engine: local-worker.sh keeps the one local model busy.
+        engine = next((e for e in self.cfg.worker.get("engines") or {} if e != "local"), None)
+        did = self.work("integrator", *(["--engine", engine] if engine else []),
+                        max_minutes=self.job_minutes(engine or "local"))
         if time.monotonic() >= state.get("janitor_at", 0):
+            self.run("autopilot.py", "--triage")  # both are costly in GitHub API budget
             self.run("factory.py", "janitor")
             state["janitor_at"] = time.monotonic() + JANITOR_EVERY_S
         return did

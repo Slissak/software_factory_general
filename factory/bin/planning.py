@@ -5,8 +5,8 @@
 
 Each pass does the first of these that applies to a product:
   1. split: a `needs-split` card is replaced by smaller issues
-  2. verify: every issue of the last sliced milestone is closed -> run the Verifier on it
-  3. slice: that milestone is verified -> slice the next one in docs/plan.md
+  2. verify: no milestone issue is open -> run the Verifier on the first unverified milestone
+  3. slice: if that milestone has no issues yet, slice it instead (order: docs/plan.md)
 Steps 2 and 3 only run on an epic a human labelled `plan-approved`, and stop while it has `replan`.
 Progress is kept in comments on the epic: `factory-verified: M1`, `factory-sliced: M2`.
 """
@@ -37,13 +37,12 @@ def next_step(plan: list[tuple[str, str]], titles: list[str], comments: list[dic
 
     def marked(word: str, mid: str) -> bool:
         return re.search(rf"^{word}:? +{mid}\b", said, re.M) is not None
-    last = -1
-    for i, (mid, _) in enumerate(plan):
-        if marked("factory-sliced", mid) or any(re.match(rf"{mid}\b", t) for t in titles):
-            last = i
-    if last >= 0 and not marked("(?:factory|milestone)-verified", plan[last][0]):
-        return "verify", plan[last][0]
-    return ("slice", plan[last + 1][0]) if last + 1 < len(plan) else None
+    # In plan order, because milestones can be sliced out of order (M4 before M3).
+    for mid, _ in plan:
+        if not marked("(?:factory|milestone)-verified", mid):
+            sliced = marked("factory-sliced", mid) or any(re.match(rf"{mid}\b", t) for t in titles)
+            return ("verify" if sliced else "slice"), mid
+    return None
 
 
 def waiting_for_human(comments: list[dict], allowed: set[str]) -> bool:
@@ -56,6 +55,10 @@ class Planner:
         self.w = w
 
     def one_pass(self) -> bool:
+        why = factory.low_resources(self.w.cfg)
+        if why:
+            factory.log(f"not planning: {why}")
+            return False
         ok, why = self.w.ledger.can_start(self.w.engine)
         if not ok:
             factory.log(f"budget: {why}")

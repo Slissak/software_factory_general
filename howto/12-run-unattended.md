@@ -16,7 +16,7 @@ It runs these lanes in parallel, next to the local worker:
 
 | Lane | What it does |
 |---|---|
-| flow | Merges approved PRs, flags PRs only you can move, runs the janitor every 30 minutes |
+| flow | Merges approved PRs (conflicts go to a subscription engine, not the busy local model). Every 30 minutes: flags PRs only you can move and runs the janitor |
 | claude (and codex, if in `worker.yml`) | Reviews first, then builds, within that engine's `pace`. When there is neither, claude plans ahead (section 4) |
 
 - **Pause:** `touch ~/.factory/PAUSE` (running jobs finish). Resume: delete the file.
@@ -50,6 +50,8 @@ When claude has nothing to review or build, `factory/bin/planning.py` does the f
 1. **Split:** a `needs-split` card is replaced by smaller issues. Cards that waited for it now wait for the parts.
 2. **Verify:** once every issue of a milestone is closed, the Verifier runs its acceptance test. Failures become bugs, which are fixed before it is verified again.
 3. **Slice:** once a milestone is verified, the next one in `docs/plan.md` is sliced into Backlog.
+
+Milestones are taken in plan order. To skip verifying one you already accepted, comment `milestone-verified: M1` on the epic.
 
 You stay in control: 2 and 3 only run for a single epic with your `plan-approved` label. Add `replan` to the epic to stop them. After 3 failed tries, or when the plan is finished, the epic asks you. To see the next step without doing it: `python3 factory/bin/planning.py --engine claude --dry-run`.
 
