@@ -27,6 +27,7 @@ A **Ready** item whose `engine:*` label matches the worker's engine (or `engine:
 - Small commits with clear messages: `#{{ISSUE_NUMBER}}: <what>`.
 - Never edit CI, secrets, factory config, or push to `main`.
 - If your code builds a command for an outside tool (ffmpeg, a model CLI), run it once on small made-up inputs. If the tool isn't available, start the PR body's risks with `Not run: <tool>` and name the syntax you are unsure of. Tests that only compare strings don't show that the command works.
+- If your code reads a file and promises its own error type, bad input must raise that error, naming the file, not a plain Python one. Two cases are often missed: `read_text(encoding="utf-8")` raises `UnicodeDecodeError` on wrongly encoded bytes, and `urlsplit` raises `ValueError` on `http://[bad`. Catch both where they apply, and test them.
 - If the issue is unclear or needs a design decision: don't guess — print `FACTORY-RESULT: blocked <question>`.
 - If you are running low on turns or the task is bigger than it looked: commit what works, then print a handoff (done / left / next step / traps) and `FACTORY-RESULT: handoff …`.
 
